@@ -11,17 +11,17 @@
 // @grant        GM_xmlhttpRequest
 // @connect      raw.githubusercontent.com
 // @connect      *
-// @require      https://raw.githubusercontent.com/FLg1x/styles/refs/heads/main/_common.js
-// @require      https://raw.githubusercontent.com/FLg1x/styles/refs/heads/main/balanced.js
-// @require      https://raw.githubusercontent.com/FLg1x/styles/refs/heads/main/defensive.js
-// @require      https://raw.githubusercontent.com/FLg1x/styles/refs/heads/main/aggressive.js
-// @require      https://raw.githubusercontent.com/FLg1x/styles/refs/heads/main/gambit.js
-// @require      https://raw.githubusercontent.com/FLg1x/styles/refs/heads/main/positional.js
-// @require      https://raw.githubusercontent.com/FLg1x/styles/refs/heads/main/sharp.js
-// @require      https://raw.githubusercontent.com/FLg1x/styles/refs/heads/main/solid.js
-// @require      https://raw.githubusercontent.com/FLg1x/styles/refs/heads/main/human.js
-// @require      https://raw.githubusercontent.com/FLg1x/styles/refs/heads/main/hunter.js
-// @require      https://raw.githubusercontent.com/FLg1x/styles/refs/heads/main/brilliant.js
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/no-ready/_common.js?v=1
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/no-ready/balanced.js?v=1
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/no-ready/defensive.js?v=1
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/no-ready/aggressive.js?v=1
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/no-ready/gambit.js?v=1
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/no-ready/positional.js?v=1
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/no-ready/sharp.js?v=1
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/no-ready/solid.js?v=1
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/no-ready/human.js?v=1
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/no-ready/hunter.js?v=1
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/no-ready/brilliant.js?v=1
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
