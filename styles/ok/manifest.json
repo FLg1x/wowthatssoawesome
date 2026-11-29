@@ -1,0 +1,31 @@
+{
+  "name": "chess-assist styles",
+  "version": "1.0.0",
+  "note": "Файлы грузятся ПОРЯДКУ: _common.js первый, затем остальные.",
+  "base": "https://raw.githubusercontent.com/<USER>/<REPO>/main/styles/",
+  "files": [
+    "_common.js",
+    "balanced.js",
+    "defensive.js",
+    "aggressive.js",
+    "gambit.js",
+    "positional.js",
+    "sharp.js",
+    "solid.js",
+    "human.js",
+    "hunter.js",
+    "brilliant.js"
+  ],
+  "styles": {
+    "balanced": { "name": "Сбалансированный", "contempt": 0, "margin": 15 },
+    "defensive": { "name": "Оборонительный", "contempt": -35, "margin": 35 },
+    "aggressive": { "name": "Агрессивный", "contempt": 40, "margin": 60 },
+    "gambit": { "name": "Гамбитный", "contempt": 70, "margin": 90 },
+    "positional": { "name": "Позиционный", "contempt": -20, "margin": 30 },
+    "sharp": { "name": "Острый", "contempt": 55, "margin": 75 },
+    "solid": { "name": "Крепкий", "contempt": -55, "margin": 20 },
+    "human": { "name": "Человечный", "contempt": 10, "margin": 45 },
+    "hunter": { "name": "Охотник", "contempt": 65, "margin": 80 },
+    "brilliant": { "name": "Бриллиантовый", "contempt": 55, "margin": 220 }
+  }
+}
