@@ -30,7 +30,7 @@
     'use strict';
 
     const STOCKFISH_WASM_WORKER = 'https://raw.githubusercontent.com/FLg1x/TEST/refs/heads/main/stockfish-19.js';
-    const STOCKFISH_WASM_LEGACY = 'https://raw.githubusercontent.com/FLg1x/TEST/refs/heads/main/stockfish-19-asm.js';
+    const STOCKFISH_WASM_LEGACY = 'https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/stockfish-19-asm.js';
     const NNUE_GLUE = 'https://cdn.jsdelivr.net/npm/stockfish-nnue.wasm@1.0.0-1946a675.smolnet/stockfish.js';
     const NNUE_WASM = 'https://cdn.jsdelivr.net/npm/stockfish-nnue.wasm@1.0.0-1946a675.smolnet/stockfish.wasm';
     const LOCAL_WASM_PATH = 'file:///C:/Users/Admin/Downloads/test/stockfish-19.wasm';
