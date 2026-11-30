@@ -232,6 +232,37 @@
     return ourGain - theirBest;
   }
 
+  // Ложная «жертва»: наша пешка атакует ферзя соперника, но соперник
+  // просто забирает нашего ферзя. Это зевок, а не brilliant.
+  // chess.js 0.10.x: board() отдаёт фигуры без .square — работаем через get().
+  function queenGrabRefutes(before, after, uci, us) {
+    if (!before || !after) return false;
+    if (after.turn() === us) return false;   // должен быть ход соперника
+    if (uci.length > 4) return false;        // превращение не считаем
+    const mover = before.get(uci.slice(0, 2));
+    if (!mover || mover.type !== 'p' || mover.color !== us) return false;
+
+    const to = uci.slice(2, 4);
+    const dir = us === 'w' ? 1 : -1;
+    const f = fileOf(to), r = parseInt(to[1], 10);
+    let attacksQueen = false;
+    for (let df = -1; df <= 1; df += 2) {
+      const ff = f + df, rr = r + dir;
+      if (ff < 0 || ff > 7 || rr < 1 || rr > 8) continue;
+      const q = after.get(FILES[ff] + rr);
+      if (q && q.color === opp(us) && q.type === 'q') { attacksQueen = true; break; }
+    }
+    if (!attacksQueen) return false;
+
+    let moves = [];
+    try { moves = after.moves({ verbose: true }); } catch (e) { moves = []; }
+    for (const mv of moves) {
+      const victim = after.get(mv.to);
+      if (victim && victim.color === us && victim.type === 'q') return true;
+    }
+    return false;
+  }
+
   // ── форсированный мат: мини-поиск по шахам/взятиям ─────────────
   function Searcher(deadline, nodeCap) {
     this.deadline = deadline;
@@ -484,6 +515,7 @@
     const immediateMate = isMate(after);
     const sacNet = sacrificeNet(before, m.move, us); // < 0 = жертва
     const sacLoss = sacNet < 0 ? -sacNet : 0;
+    const queenGrab = queenGrabRefutes(before, after, m.move, us);
 
     let mateLine = null;
     if (!immediateMate) {
@@ -507,7 +539,8 @@
     if (immediateMate) s += 9000;
     else if (mateLine) s += 7000 - 140 * mateLine.mateIn;
 
-    if (sacLoss >= 200) {
+    if (queenGrab) s -= 420; // пешка «атакует ферзя», но наш ферзь гибнет — бландер
+    if (sacLoss >= 200 && !queenGrab) {
       // жертва оправдана только матом или сильной атакой при живой оценке
       if (immediateMate || mateLine) s += 600;
       else if (f.expo >= 3 && m.score >= topScore - 140) s += 120;
@@ -516,7 +549,7 @@
 
     const brilliant = sacLoss >= 200 &&
       (immediateMate || !!mateLine ||
-        (m.score >= topScore - 120 && (f.expo >= 3 || f.escapeAfter === 0)));
+        (!queenGrab && m.score >= topScore - 120 && (f.expo >= 3 || f.escapeAfter === 0)));
 
     return {
       m: m,
@@ -527,6 +560,7 @@
       immediateMate: immediateMate,
       sacLoss: sacLoss,
       brilliant: brilliant,
+      queenGrab: queenGrab,
       escapeAfter: f.escapeAfter,
       target: kingSq(after, enemy),
       planType: mateLine ? 'mate' : (f.escapeAfter <= 1 ? 'net' : 'hunt'),
@@ -545,6 +579,8 @@
       if (!ctx || !ctx.fen || !ctx.moves || !ctx.moves.length) return null;
       if (typeof window.Chess === 'undefined') return null;
       const U = window.__CA_STYLE_UTIL__ || null;
+      if (U && U.isBullet()) return U.quickChoice(ctx, 'brilliant: bullet');
+      const preWide = !!(U && U.isPreMove());
 
       const before = mk(ctx.fen);
       if (!before) return null;
@@ -615,7 +651,8 @@
       for (const m of ctx.moves) {
         if (!m || !m.move || seen[m.move]) continue;
         if (typeof m.score === 'number' && m.score < -90000) continue;
-        if (topScore - m.score > this.margin) continue;
+        const margin = preWide ? Math.max(this.margin, 340) : this.margin;
+        if (topScore - m.score > margin) continue;
         seen[m.move] = true;
         candidates.push(m);
       }
@@ -649,7 +686,11 @@
       // и это не мат и не жертва — отдаём лучший ход движка
       if (!best.immediateMate && !best.mateLine && best.m.score < topScore - 140) {
         const safe = candidates
-          .filter(function (c) { return c.score >= topScore - 30; })
+          .filter(function (c) {
+            if (c.score < topScore - 30) return false;
+            const a2 = applyUci(before, c.move);
+            return !queenGrabRefutes(before, a2, c.move, us);
+          })
           .sort(function (a, b) { return b.score - a.score; })[0];
         if (safe) {
           const after = applyUci(before, safe.move);
@@ -658,7 +699,7 @@
             best = {
               m: safe, after: after, f: f, s: safe.score,
               mateLine: null, immediateMate: isMate(after), sacLoss: 0,
-              brilliant: false, escapeAfter: f.escapeAfter,
+              brilliant: false, queenGrab: false, escapeAfter: f.escapeAfter,
               target: kingSq(after, enemy),
               planType: 'hunt', fenAfter: after.fen()
             };
@@ -673,6 +714,7 @@
       let reason;
       if (best.immediateMate) reason = 'мат';
       else if (best.mateLine) reason = 'форсированный мат в ' + (1 + Math.ceil(best.mateLine.mateIn / 2));
+      else if (best.queenGrab) reason = 'пешка атакует ферзя, но ферзь гибнет';
       else if (best.sacLoss >= 200) reason = 'жертва за атаку';
       else if (game.plan && game.plan.type === 'net') reason = 'план: сеть на короля';
       else if (game.plan && game.plan.type === 'mate') reason = 'план: матовая атака';
