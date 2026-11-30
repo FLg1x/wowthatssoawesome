@@ -112,7 +112,7 @@
     let featRoundAsk = localStorage.getItem('chess_assist_feat_roundask') === 'true';
     let featAutoMove = localStorage.getItem('chess_assist_feat_automove') === 'true';
     let autoMoveMode = localStorage.getItem('chess_assist_automove_mode');
-    if (autoMoveMode !== 'pre' && autoMoveMode !== 'normal') autoMoveMode = 'normal';
+    if (autoMoveMode !== 'pre' && autoMoveMode !== 'normal' && autoMoveMode !== 'analysis') autoMoveMode = 'normal';
     let premoveQueue = [];
     let premoveIndex = 0;
     let premoveRunning = false;
@@ -2613,6 +2613,7 @@
             <div class="tabs" id="ca-automove-mode-tabs">
                 <div class="tab" data-v="normal">🕒 Обычный</div>
                 <div class="tab" data-v="pre">⚡ ПреМув · думать</div>
+                <div class="tab" data-v="analysis">🔬 Анализ · оба цвета</div>
             </div>
         </div>
         <div class="menu-row">
@@ -2650,7 +2651,7 @@
             🔁 «подтверждать новый раунд» — на новом раунде спросит цвет и заблокирует F2/F3<br>
             🤖 «авто-ход» — вызывает внутренний API доски chess.com (без кликов), выкл по умолчанию<br>
             ⏱ задержка авто-хода: «от» = фикс, «от»+«до» = случайно в этом диапазоне<br>
-            🤖 режимы: обычный — по одному ходу, ПреМув — долго думает серию и быстро её проигрывает
+            🤖 режимы: обычный — по одному ходу, ПреМув — серия, Анализ — ходы за обе стороны
         </div>
     `;
     shadow.appendChild(menuPanel);
@@ -2742,13 +2743,15 @@
         const tab = e.target.closest('.tab');
         if (!tab) return;
         const next = tab.dataset.v;
-        if (next !== 'normal' && next !== 'pre') return;
+        if (next !== 'normal' && next !== 'pre' && next !== 'analysis') return;
         autoMoveMode = next;
         localStorage.setItem('chess_assist_automove_mode', autoMoveMode);
         markTabs(autoModeTabs, autoMoveMode);
         cancelPreMove();
         if (!isPanelHidden) setStatus('🤖',
-            autoMoveMode === 'pre' ? 'ПреМув: жду долгий расчёт серии' : 'Авто-ход: обычный', [], '#00d4ff');
+            autoMoveMode === 'pre' ? 'ПреМув: жду долгий расчёт серии'
+                : autoMoveMode === 'analysis' ? 'Анализ: авто-ход за обе стороны'
+                    : 'Авто-ход: обычный', [], '#00d4ff');
     });
 
     sideTabs.addEventListener('click', (e) => {
@@ -4326,7 +4329,7 @@
             return;
         }
         const fen = currentFen || getFEN();
-        if (!fen || fen.split(' ')[1] !== myColor) {
+        if (!fen || (autoMoveMode !== 'analysis' && fen.split(' ')[1] !== myColor)) {
             caAutoDebug('guard-turn', info);
             return;
         }
@@ -6159,7 +6162,13 @@
         if (isCalculating || ratingActive || suggestTimer || premoveRunning || !isEngineReady || !engine) return;
         if (currentMode === 'k' || currentMode === 'f1' || futureActive || isChoosingFuture) return;
         const fen = getFEN();
-        if (!fen || fen.split(' ')[1] !== myColor) return;
+        if (!fen) return;
+        if (autoMoveMode === 'analysis') {
+            // в режиме анализа движок ходит за обе стороны
+            if (typeof Chess !== 'undefined') {
+                try { if (new Chess(fen).game_over()) return; } catch (e) {}
+            }
+        } else if (fen.split(' ')[1] !== myColor) return;
         const key = fenKeyOf(fen);
         if (key === autoJLastFen) return;
         autoJLastFen = key;
