@@ -84,7 +84,9 @@
     let featKing = localStorage.getItem('chess_assist_feat_king') !== 'false';
     let featStale = localStorage.getItem('chess_assist_feat_stale') !== 'false';
     let featEval = localStorage.getItem('chess_assist_feat_eval') !== 'false';
-    let featRating = localStorage.getItem('chess_assist_feat_rating') !== 'false';
+    let ratingManualOff = localStorage.getItem('chess_assist_rating_manual_off') === 'true' ||
+        localStorage.getItem('chess_assist_feat_rating') === 'false';
+    let featRating = !ratingManualOff && localStorage.getItem('chess_assist_feat_rating') !== 'false';
     let featNextCheck = localStorage.getItem('chess_assist_feat_check') !== 'false';
     let featGraph = localStorage.getItem('chess_assist_feat_graph') !== 'false';
     let featAlerts = localStorage.getItem('chess_assist_feat_alerts') !== 'false';
@@ -322,6 +324,121 @@
     let sideTab = localStorage.getItem('chess_assist_side_tab') || 'w';
     let catTab = localStorage.getItem('chess_assist_cat_tab') || 'all';
 
+    // ── v69: пресеты игры/меню и стили рандома между авто-ходами ───
+    const PRESET_GAME_KEY = 'chess_assist_game_presets_v1';
+    const PRESET_MENU_KEY = 'chess_assist_menu_presets_v1';
+    const PRESET_GAME_OVERRIDE_KEY = 'chess_assist_game_preset_overrides_v1';
+    const PRESET_MENU_OVERRIDE_KEY = 'chess_assist_menu_preset_overrides_v1';
+    const PRESET_BINDS_KEY = 'chess_assist_keybinds_v1';
+
+    let randomStyle = localStorage.getItem('chess_assist_random_style');
+    if (randomStyle !== 'plain' && randomStyle !== 'human') randomStyle = 'plain';
+    let randomWindow = parseFloat(localStorage.getItem('chess_assist_random_window'));
+    if (!isFinite(randomWindow) || randomWindow < 0) randomWindow = 30;
+    let humanRandomWeight = parseFloat(localStorage.getItem('chess_assist_human_random_weight'));
+    if (!isFinite(humanRandomWeight) || humanRandomWeight < 0) humanRandomWeight = 100;
+    let humanRandomJitter = parseFloat(localStorage.getItem('chess_assist_human_random_jitter'));
+    if (!isFinite(humanRandomJitter) || humanRandomJitter < 0) humanRandomJitter = 35;
+    let lastOppDifficulty = 0.5;
+    let lastOppDifficultyAt = 0;
+
+    const ALL_FLAG_KEYS = [
+        'combo', 'king', 'stale', 'eval', 'rating', 'check', 'graph', 'alerts', 'sound',
+        'confetti', 'mood', 'chat', 'shake', 'pawn', 'threat', 'hang', 'reply', 'only',
+        'autoj', 'cache', 'gifts', 'bookline', 'bookall', 'repeat', 'clock', 'material',
+        'random', 'coords', 'pawnstruct', 'fastrating', 'movelog', 'rumble', 'roundask',
+        'automove', 'keysonly'
+    ];
+
+    const BIND_ACTIONS = [
+        { id: 'autoJ',          label: 'авто-J',          def: ']',    core: false },
+        { id: 'hide',           label: 'скрыть доску',    def: '[',    core: true },
+        { id: 'pawn',           label: 'радар пешек',     def: 'p',    core: false },
+        { id: 'combo',          label: 'комбо',           def: 'c',    core: false },
+        { id: 'threat',         label: 'угрозы',          def: 't',    core: false },
+        { id: 'hang',           label: 'висящие',         def: 'h',    core: false },
+        { id: 'reply',          label: 'ответ',           def: 'r',    core: false },
+        { id: 'gifts',          label: 'подарки',         def: 'g',    core: false },
+        { id: 'only',           label: 'единственный',    def: 'y',    core: false },
+        { id: 'color',          label: 'смена цвета',     def: 'f2',   core: true },
+        { id: 'flip',           label: 'переворот',       def: 'f3',   core: true },
+        { id: 'menu',           label: 'меню',            def: 'o',    core: true },
+        { id: 'best',           label: 'J — лучший ход',  def: 'j',    core: true },
+        { id: 'three',          label: 'K — 3 хода',      def: 'k',    core: true },
+        { id: 'forecast',       label: 'F1 — прогноз',    def: 'f1',   core: true },
+        { id: 'reset',          label: 'L — сброс',       def: 'l',    core: false },
+        { id: 'forecastPause',  label: 'пауза прогноза',  def: 'space', core: true },
+        { id: 'forecastBack',   label: 'назад прогноза',  def: 'q',    core: true },
+        { id: 'forecastNext',   label: 'вперёд прогноза', def: 'e',    core: true },
+        { id: 'forecastStop',   label: 'стоп прогноза',   def: 'escape', core: true }
+    ];
+
+    function defaultBinds() {
+        const o = {};
+        BIND_ACTIONS.forEach(a => { o[a.id] = a.def; });
+        return o;
+    }
+    function loadJson(key, fallback) {
+        try {
+            const raw = localStorage.getItem(key);
+            if (!raw) return fallback;
+            const v = JSON.parse(raw);
+            return v && typeof v === 'object' ? v : fallback;
+        } catch (e) { return fallback; }
+    }
+    let userGamePresets = loadJson(PRESET_GAME_KEY, []);
+    let userMenuPresets = loadJson(PRESET_MENU_KEY, []);
+    let gameOverrides = loadJson(PRESET_GAME_OVERRIDE_KEY, {});
+    let menuOverrides = loadJson(PRESET_MENU_OVERRIDE_KEY, {});
+    let activeBinds = Object.assign(defaultBinds(), loadJson(PRESET_BINDS_KEY, {}));
+    let activeGamePresetId = localStorage.getItem('chess_assist_active_game_preset') || '';
+    let activeMenuPresetId = localStorage.getItem('chess_assist_active_menu_preset') || '';
+    let currentKeyTokens = null;
+
+    function keyTokens(e) {
+        const s = new Set();
+        if (e.key) s.add(String(e.key).toLowerCase());
+        if (e.code) {
+            s.add(String(e.code).toLowerCase());
+            const m = /^key([a-z])$/i.exec(e.code);
+            if (m) s.add(m[1].toLowerCase());
+        }
+        if (e.key === ' ') s.add('space');
+        if (e.code === 'Space') s.add('space');
+        if (e.code === 'BracketLeft') s.add('[');
+        if (e.code === 'BracketRight') s.add(']');
+        return s;
+    }
+    function canonBind(v) {
+        if (!v) return '';
+        let s = String(v).trim().toLowerCase();
+        if (s === ' ') s = 'space';
+        if (s === '[' || s === 'bracketleft') return '[';
+        if (s === ']' || s === 'bracketright') return ']';
+        let m = /^key([a-z])$/.exec(s); if (m) return m[1];
+        m = /^digit([0-9])$/.exec(s); if (m) return m[1];
+        return s;
+    }
+    function bound(action) {
+        const b = canonBind(activeBinds[action]);
+        return !!currentKeyTokens && !!b && currentKeyTokens.has(b);
+    }
+    function realTarget(e) {
+        return (e.composedPath && e.composedPath()[0]) || e.target;
+    }
+    function isTypingTarget(t) {
+        return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || !!t.isContentEditable);
+    }
+    function savePresets() {
+        try {
+            localStorage.setItem(PRESET_GAME_KEY, JSON.stringify(userGamePresets));
+            localStorage.setItem(PRESET_MENU_KEY, JSON.stringify(userMenuPresets));
+            localStorage.setItem(PRESET_GAME_OVERRIDE_KEY, JSON.stringify(gameOverrides));
+            localStorage.setItem(PRESET_MENU_OVERRIDE_KEY, JSON.stringify(menuOverrides));
+            localStorage.setItem(PRESET_BINDS_KEY, JSON.stringify(activeBinds));
+        } catch (e) {}
+    }
+
     const OPENING_META = {
         london:   { name: 'Лондонская система',     color: 'w', cat: 'positional' },
         caro:     { name: 'Защита Каро-Канн',       color: 'b', cat: 'classic' },
@@ -515,7 +632,10 @@
         catalanopen:    { name: 'Каталон — открытый', color: 'w', cat: 'positional' },
         jobava:         { name: 'Лондон — система Джобава', color: 'w', cat: 'aggressive' },
         moscow:         { name: 'Сицилианская — московский вариант', color: 'w', cat: 'positional' },
-        qgdexchange:    { name: 'Ферзевый гамбит — размен', color: 'w', cat: 'positional' }
+        qgdexchange:    { name: 'Ферзевый гамбит — размен', color: 'w', cat: 'positional' },
+        allgaier:      { name: 'Гамбит Альгайера', color: 'w', cat: 'aggressive' },
+        engdef:        { name: 'Английская защита (1.d4 e6 2.c4 b6)', color: 'b', cat: 'positional' },
+        damiano:       { name: 'Защита Дамиано — ловушка', color: 'w', cat: 'trap' }
     };
 
     const CAT_NAMES = { all: 'Все', aggressive: 'Агрессивный', trap: 'Ловушка', mate: 'Мат', classic: 'Классика', positional: 'Позиция' };
@@ -1537,6 +1657,23 @@
         qgdexchange: [
             ['d4','d5','c4','e6','Nc3','Nf6','cxd5','exd5','Bg5','Be7','e3','O-O','Bd3','h6','Bh4','c6'],
             ['d4','d5','c4','e6','Nc3','Nf6','cxd5','exd5','Nf3','c6','Bf4','Bd6','Bxd6','Qxd6','e3','O-O']
+        ],
+        // ── новые дебюты от агентусов ──
+        allgaier: [
+            ['e4','e5','f4','exf4','Nf3','g5','h4','g4','Ng5','h6','Nxf7','Kxf7','Qxg4','Nf6','Qxf4','Bd6','Qxd6','cxd6'],
+            ['e4','e5','f4','exf4','Nf3','g5','h4','g4','Ng5','h6','Nxf7','Kxf7','Qxg4','Qxh4+','Qxh4','Nf6','d4','Bd6'],
+            ['e4','e5','f4','exf4','Nf3','g5','h4','g4','Ng5','Qe7','Nxf7','Qxf7','Qxg4','Nf6','Qxf4','d6','Nc3','Nc6'],
+            ['e4','e5','f4','exf4','Nf3','g5','h4','g4','Ng5','Qxg5','hxg5','h6','gxh6','Rxh6','d4','Nc6','Bxf4','d5']
+        ],
+        engdef: [
+            ['d4','e6','c4','b6','Nc3','Bb7','e4','Bb4','Bd3','f5','Qh5+','g6','Qe2','Nf6','exf5','gxf5','Nf3','O-O','O-O'],
+            ['d4','e6','c4','b6','Nc3','Bb7','a3','Nf6','e4','d5','cxd5','exd5','e5','Ne4','Bd3','Nxc3','bxc3','Be7','Nf3','O-O'],
+            ['Nf3','e6','c4','b6','g3','Bb7','Bg2','Nf6','O-O','Be7','Nc3','O-O','d4','d5','cxd5','Nxd5','Nxd5','Bxd5','Qc2','c5']
+        ],
+        damiano: [
+            ['e4','e5','Nf3','f6','Nxe5','fxe5','Qh5+','g6','Qxe5+','Qe7','Qxh8','Nf6','Bc4','d6','O-O','Nbd7','d3','Kd8','Nc3','h6'],
+            ['e4','e5','Nf3','f6','Nxe5','fxe5','Qh5+','g6','Qxe5+','Qe7','Qxh8','Nf6','Bc4','d6','O-O','Nbd7','d3','h6','Nc3','g5'],
+            ['e4','e5','Nf3','f6','Nxe5','fxe5','Qh5+','Ke7','Qxe5+','Kf7','Bc4+','d5','Bxd5+','Kg6','Qg3+','Kh6','d4+','g5','h4','Kh5']
         ]
     };
 
@@ -2251,6 +2388,56 @@
         .tab-preset { flex-basis: 100%; text-align: center; font-weight: 700; letter-spacing: 0.5px; border-color: rgba(0, 220, 255, 0.3); }
         .tab-preset.active { color: #00d4ff; border-color: rgba(0, 220, 255, 0.6); background: rgba(0, 220, 255, 0.1); }
 
+        /* ── v69: пресеты игры и меню ───────────────────────────── */
+        .preset-list { display: flex; flex-direction: column; gap: 4px; max-height: 156px; overflow-y: auto; padding-right: 2px; }
+        .preset-list::-webkit-scrollbar { width: 6px; }
+        .preset-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 3px; }
+        .ps-item {
+            display: flex; align-items: center; gap: 6px; padding: 5px 7px; border-radius: 8px;
+            cursor: pointer; font-size: 12px; color: #cbd5e1; background: rgba(255,255,255,0.04);
+            border: 1px solid transparent;
+        }
+        .ps-item:hover { background: rgba(255,255,255,0.08); }
+        .ps-item.active { color: #00ff88; border-color: rgba(0,255,136,0.45); background: rgba(0,255,136,0.08); }
+        .ps-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .ps-tag { font-size: 9px; color: #64748b; text-transform: uppercase; letter-spacing: 0.5px; }
+        .ps-item.active .ps-tag { color: #00b368; }
+        .ps-icon { width: 18px; flex: none; text-align: center; font-size: 11px; opacity: 0.45; cursor: pointer; }
+        .ps-icon:hover { opacity: 1; color: #00ff88; }
+        .ps-icon.del:hover { color: #ff6b6b; }
+        .preset-add { margin-top: 4px; text-align: center; border-style: dashed; font-size: 11px; }
+        .preset-modal {
+            position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+            background: rgba(0,0,0,0.72); z-index: 1000013; pointer-events: auto;
+        }
+        .preset-modal.visible { display: flex; }
+        .preset-card {
+            width: min(92vw, 540px); max-height: 86vh; overflow-y: auto; box-sizing: border-box;
+            padding: 18px; border-radius: 14px; background: rgba(16,18,24,0.97); color: #e2e8f0;
+            border: 1px solid rgba(255,255,255,0.15); box-shadow: 0 16px 48px rgba(0,0,0,0.75);
+            font-family: 'Segoe UI', Roboto, Arial, sans-serif;
+        }
+        .preset-title { font-size: 15px; font-weight: 800; margin-bottom: 4px; }
+        .preset-sub { font-size: 11px; color: #94a3b8; margin-bottom: 12px; }
+        .preset-section { font-size: 11px; color: #00d4ff; margin: 10px 0 6px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 7px; }
+        .preset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+        .preset-field { display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: #94a3b8; }
+        .preset-field input, .preset-field select {
+            width: 100%; box-sizing: border-box; padding: 5px 6px; border-radius: 7px; outline: none;
+            background: rgba(255,255,255,0.06); color: #e2e8f0; font-family: inherit; font-size: 12px;
+            border: 1px solid rgba(255,255,255,0.12);
+        }
+        .preset-flags { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 8px; }
+        .preset-flags label { display: flex; align-items: center; gap: 5px; font-size: 10px; color: #cbd5e1; }
+        .preset-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+        .preset-btn {
+            padding: 7px 13px; border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 700;
+            color: #e2e8f0; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.15);
+        }
+        .preset-btn.save { background: #00ff88; color: #04120a; border-color: #00ff88; }
+        .preset-btn.del { background: rgba(255,77,77,0.15); color: #ff8a8a; border-color: rgba(255,77,77,0.5); }
+        .preset-btn:hover { filter: brightness(1.12); }
+
         .opening-list { display: flex; flex-direction: column; gap: 4px; max-height: 190px; overflow-y: auto; padding-right: 2px; }
         .opening-list::-webkit-scrollbar { width: 6px; }
         .opening-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 3px; }
@@ -2501,6 +2688,17 @@
             </div>
         </div>
         <div class="menu-row">
+            <label>Пресеты игры (стиль, темп, задержки)</label>
+            <div class="preset-list" id="ca-game-presets"></div>
+            <div class="tab preset-add" id="ca-game-preset-add">+ новый пресет игры</div>
+        </div>
+        <div class="menu-row">
+            <label>Пресеты меню (фишки и бинды)</label>
+            <div class="preset-list" id="ca-menu-presets"></div>
+            <div class="tab preset-add" id="ca-menu-preset-add">+ новый пресет меню</div>
+            <div class="tab preset-add" id="ca-presets-json">⇅ экспорт / импорт JSON</div>
+        </div>
+        <div class="menu-row">
             <label>Темп</label>
             <div class="tabs" id="ca-tempo-tabs">
                 <div class="tab" data-v="normal">🕒 Обычный</div>
@@ -2559,7 +2757,7 @@
         <div class="menu-row">
             <label>Фишки · полезные</label>
             <div class="tabs" id="ca-feature-tabs">
-                <div class="tab" data-v="combo">🧠 комбо (C)</div>
+                <div class="tab" data-v="combo">🧠 комбо</div>
                 <div class="tab" data-v="king">👑 король</div>
                 <div class="tab" data-v="stale">½ пат-радар</div>
                 <div class="tab" data-v="eval">📊 оценка</div>
@@ -2579,7 +2777,7 @@
         <div class="menu-row">
             <label>Радары</label>
             <div class="tabs" id="ca-radar-tabs">
-                <div class="tab" data-v="pawn">♟ пешки (P)</div>
+                <div class="tab" data-v="pawn">♟ пешки</div>
                 <div class="tab" data-v="threat">🎯 угрозы (T)</div>
                 <div class="tab" data-v="hang">⚠️ висящие (H)</div>
                 <div class="tab" data-v="gifts">🎁 подарки (G)</div>
@@ -2609,6 +2807,13 @@
             </div>
         </div>
         <div class="menu-row">
+            <label>Стиль рандома между авто-ходами</label>
+            <div class="tabs" id="ca-random-style-tabs">
+                <div class="tab" data-v="plain">🎲 Обычный · random/static</div>
+                <div class="tab" data-v="human">🧠 Человечный · по сложности хода</div>
+            </div>
+        </div>
+        <div class="menu-row">
             <label>Режим авто-хода</label>
             <div class="tabs" id="ca-automove-mode-tabs">
                 <div class="tab" data-v="normal">🕒 Обычный</div>
@@ -2632,29 +2837,26 @@
                 <div class="tab" data-v="keysonly">🔑 только J K F1 F2 F3 [ O</div>
             </div>
         </div>
-        <div class="menu-hint">
-            J — лучший ход · K — 3 хода вперёд<br>
-            F1 — прогноз всей партии · F2 — цвет · F3 — переворот<br>
-            [ — скрыть всё · ] — авто-J · O — это меню · L — сброс · Esc — стоп F1<br>
-            P — радар пешек соперника<br>
-            T — все угрозы · H — висящие · G — подарки · R — ответ · Y — единственный<br>
-            C — 🧠 комбо: J = Y+R+H+ход (выкл → J быстрый)<br>
-            внизу «🔒 только классика» — всё новое выкл, остаются J K F1 F2 F3 [ O<br>
-            F1-прогноз (покадрово): Space — пауза, Q — назад, E — вперёд, F1/Esc — стоп<br>
-            💾 память: хэш 128–1024 МБ · кэш позиций ускоряет повторный J/K/F1<br>
-            🎨 темы и «своё» время/глубина — вверху меню<br>
-            ♻️ утилиты: повтор, таймер, материал, координаты, лента ходов и др.<br>
-            🎯 охотник: умные жертвы и атаки, когда атакующего прикрывают свои<br>
-            ⚔️ борьба крутяк: 3 Stockfish с разными стилями голосуют за ход, стили ротируются<br>
-            ⏱ темп: blitz — 0 мс, bullet — гарантированно 0–100 мс, slow — 9 с и 12 линий MultiPV<br>
-            🔑 внизу «только J K F1 F2 F3 [ O» — отключает остальные бинды (во время F1 ещё Esc/Space/Q/E)<br>
-            🔁 «подтверждать новый раунд» — на новом раунде спросит цвет и заблокирует F2/F3<br>
-            🤖 «авто-ход» — вызывает внутренний API доски chess.com (без кликов), выкл по умолчанию<br>
-            ⏱ задержка авто-хода: «от» = фикс, «от»+«до» = случайно в этом диапазоне<br>
-            🤖 режимы: обычный — по одному ходу, ПреМув — серия, Анализ — ходы за обе стороны
-        </div>
+        <div class="menu-hint" id="ca-menu-hint"></div>
     `;
     shadow.appendChild(menuPanel);
+
+    const presetModal = document.createElement('div');
+    presetModal.className = 'preset-modal';
+    presetModal.innerHTML = `
+        <div class="preset-card">
+            <div class="preset-title" id="ca-pm-title">Пресет</div>
+            <div class="preset-sub" id="ca-pm-sub"></div>
+            <div id="ca-pm-body"></div>
+            <div class="preset-actions">
+                <div class="preset-btn" id="ca-pm-cancel">Отмена</div>
+                <div class="preset-btn del" id="ca-pm-delete">Удалить</div>
+                <div class="preset-btn" id="ca-pm-reset">⟲ Сбросить</div>
+                <div class="preset-btn save" id="ca-pm-save">Сохранить</div>
+            </div>
+        </div>
+    `;
+    shadow.appendChild(presetModal);
 
     const STYLE_NAMES = { balanced: 'Сбалансированный', defensive: 'Оборонительный', aggressive: 'Агрессивный', gambit: 'Гамбитный', positional: 'Позиционный', sharp: 'Острый', solid: 'Крепкий', human: 'Человечный', hunter: 'Охотник', brilliant: 'Бриллиантовый' };
     const styleTabs = menuPanel.querySelector('#ca-style-tabs');
@@ -2674,6 +2876,8 @@
         markTabs(styleModeTabs, styleMode);
         markTabs(tempoTabs, tempoMode);
         markTabs(autoModeTabs, autoMoveMode);
+        const rsTabs = menuPanel.querySelector('#ca-random-style-tabs');
+        if (rsTabs) markTabs(rsTabs, randomStyle);
         markTabs(sideTabs, sideTab);
         markTabs(catTabs, catTab);
 
@@ -2788,6 +2992,515 @@
 
     renderOpeningList();
 
+    // ── v69: движок пресетов игры и меню ─────────────────────────
+    const FLAG_LABELS = {
+        combo: 'комбо', king: 'король', stale: 'пат-радар', eval: 'оценка', rating: '★ ходы',
+        check: 'шах', graph: 'график', alerts: 'зевки', sound: 'звук', confetti: 'конфетти',
+        mood: 'настроение', chat: 'комментатор', shake: 'вспышка', pawn: 'пешки', threat: 'угрозы',
+        hang: 'висящие', reply: 'ответ', only: 'единственный', autoj: 'авто-J', cache: 'кэш',
+        gifts: 'подарки', bookline: 'линия', bookall: 'все дебюты', repeat: 'повтор', clock: 'таймер',
+        material: 'материал', random: 'рандом', coords: 'координаты', pawnstruct: 'структура',
+        fastrating: 'быстрая оценка', movelog: 'лента', rumble: 'борьба', roundask: 'новый раунд',
+        automove: 'авто-ход', keysonly: 'только бинды'
+    };
+    const DEFAULT_FLAG_ON = [
+        'king', 'stale', 'eval', 'rating', 'check', 'graph', 'alerts', 'cache', 'gifts',
+        'bookline', 'repeat', 'clock', 'material', 'pawnstruct', 'movelog', 'confetti',
+        'mood', 'chat', 'shake'
+    ];
+    function mkFlags(overrides) {
+        const f = {};
+        ALL_FLAG_KEYS.forEach(k => { f[k] = false; });
+        DEFAULT_FLAG_ON.forEach(k => { f[k] = true; });
+        if (overrides) Object.assign(f, overrides);
+        return f;
+    }
+    function coreBinds() {
+        const b = {};
+        BIND_ACTIONS.forEach(a => { b[a.id] = a.core ? a.def : ''; });
+        return b;
+    }
+    function baseGameData(overrides) {
+        return Object.assign({
+            engineStyle: 'balanced', styleMode: 'algorithm', tempoMode: 'normal',
+            time: 1000, depth: 120, hash: 512, engineSource: 'github',
+            side: 'auto', cat: 'all', opening: 'none', theme: 'glass',
+            delayA: 0.4, delayB: null, autoMoveMode: 'normal',
+            randomStyle: 'plain', randomWindow: 30, humanWeight: 100, humanJitter: 35,
+            flags: mkFlags()
+        }, overrides || {});
+    }
+    function systemGamePresets() {
+        const mk = (id, name, o) => ({ id, name, system: true, data: baseGameData(o) });
+        return [
+            mk('game_default', '⚖ По умолчанию', {}),
+            mk('game_human', '🙂 человечный', {
+                engineStyle: 'human', tempoMode: 'normal', delayA: 0.6, delayB: 1.2,
+                randomStyle: 'human', randomWindow: 35, humanWeight: 100, humanJitter: 40,
+                flags: mkFlags({ random: true, autoj: true, fastrating: true })
+            }),
+            mk('game_human_blitz', '⚡ человечный блитц', {
+                engineStyle: 'human', tempoMode: 'blitz', delayA: 0.12, delayB: 0.34,
+                randomStyle: 'human', randomWindow: 22, humanWeight: 70, humanJitter: 55,
+                flags: mkFlags({ random: true, autoj: true, fastrating: true })
+            }),
+            mk('game_brilliant', '💎 бриллиааант', {
+                engineStyle: 'brilliant', tempoMode: 'normal', delayA: 0.5, delayB: 1.1,
+                randomStyle: 'plain', randomWindow: 12, humanWeight: 40, humanJitter: 20,
+                flags: mkFlags({ random: false, only: true, cache: true, bookline: true, fastrating: true })
+            })
+        ];
+    }
+    function systemMenuPresets() {
+        const all = mkFlags({ keysonly: false });
+        const core = mkFlags({});
+        ALL_FLAG_KEYS.forEach(k => { core[k] = false; });
+        ['king', 'stale', 'eval', 'rating', 'check'].forEach(k => { core[k] = true; });
+        core.keysonly = true;
+        const quiet = Object.assign({}, all, { sound: false, confetti: false, mood: false, chat: false, shake: false });
+        const battle = Object.assign({}, quiet, { rumble: true, autoj: true, alerts: true, graph: true, cache: true, fastrating: true, bookline: true });
+        return [
+            { id: 'menu_full',    name: '🌟 Все фишки', system: true, data: { flags: all,   binds: defaultBinds() } },
+            { id: 'menu_classic', name: '🔒 Классика',   system: true, data: { flags: core,  binds: coreBinds() } },
+            { id: 'menu_quiet',   name: '🤫 Тихий',      system: true, data: { flags: quiet, binds: defaultBinds() } },
+            { id: 'menu_battle',  name: '⚔️ Боевой',     system: true, data: { flags: battle, binds: defaultBinds() } }
+        ];
+    }
+    function allGamePresets() {
+        return systemGamePresets().map(p => {
+            const ov = gameOverrides[p.id];
+            if (!ov) return p;
+            return { id: p.id, name: ov.name || p.name, system: true, data: Object.assign({}, p.data, ov.data || {}) };
+        }).concat(Array.isArray(userGamePresets) ? userGamePresets : []);
+    }
+    function allMenuPresets() {
+        return systemMenuPresets().map(p => {
+            const ov = menuOverrides[p.id];
+            if (!ov) return p;
+            return { id: p.id, name: ov.name || p.name, system: true, data: Object.assign({}, p.data, ov.data || {}) };
+        }).concat(Array.isArray(userMenuPresets) ? userMenuPresets : []);
+    }
+    function findPreset(kind, id) {
+        const list = kind === 'game' ? allGamePresets() : allMenuPresets();
+        return list.find(p => p.id === id) || null;
+    }
+    function gameDataFromCurrent() {
+        const flags = {};
+        ALL_FLAG_KEYS.forEach(k => { flags[k] = !!getFeatureFlag(k); });
+        return baseGameData({
+            engineStyle, styleMode, tempoMode, time: engineMoveTime, depth: engineDepth, hash: engineHash,
+            engineSource, side: sideTab, cat: catTab, opening: openingChoice, theme: uiTheme,
+            delayA: autoDelayA, delayB: isFinite(autoDelayB) ? autoDelayB : null, autoMoveMode,
+            randomStyle, randomWindow, humanWeight: humanRandomWeight, humanJitter: humanRandomJitter,
+            flags
+        });
+    }
+    function menuDataFromCurrent() {
+        const flags = {};
+        ALL_FLAG_KEYS.forEach(k => { flags[k] = !!getFeatureFlag(k); });
+        return { flags, binds: Object.assign({}, activeBinds) };
+    }
+    function esc(v) {
+        return String(v === undefined || v === null ? '' : v)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+    function persistSettings() {
+        localStorage.setItem('chess_assist_style', engineStyle);
+        localStorage.setItem('chess_assist_style_mode', styleMode);
+        localStorage.setItem('chess_assist_tempo', tempoMode);
+        localStorage.setItem('chess_assist_time_custom', timeIsCustom ? 'true' : 'false');
+        localStorage.setItem('chess_assist_depth_custom', depthIsCustom ? 'true' : 'false');
+        localStorage.setItem('chess_assist_time', String(engineMoveTime));
+        localStorage.setItem('chess_assist_depth', String(engineDepth));
+        localStorage.setItem('chess_assist_hash', String(engineHash));
+        localStorage.setItem('chess_assist_engine_src', engineSource);
+        localStorage.setItem('chess_assist_engine_src_v2', '1');
+        localStorage.setItem('chess_assist_side_tab', sideTab);
+        localStorage.setItem('chess_assist_cat_tab', catTab);
+        localStorage.setItem('chess_assist_opening', openingChoice);
+        localStorage.setItem('chess_assist_theme', uiTheme);
+        localStorage.setItem('chess_assist_automove_delay_a', String(autoDelayA));
+        if (isFinite(autoDelayB)) localStorage.setItem('chess_assist_automove_delay_b', String(autoDelayB));
+        else localStorage.removeItem('chess_assist_automove_delay_b');
+        localStorage.setItem('chess_assist_automove_mode', autoMoveMode);
+        localStorage.setItem('chess_assist_random_style', randomStyle);
+        localStorage.setItem('chess_assist_random_window', String(randomWindow));
+        localStorage.setItem('chess_assist_human_random_weight', String(humanRandomWeight));
+        localStorage.setItem('chess_assist_human_random_jitter', String(humanRandomJitter));
+    }
+    function applyFlags(flags) {
+        if (!flags) return;
+        if ('rating' in flags) {
+            ratingManualOff = !flags.rating;
+            localStorage.setItem('chess_assist_rating_manual_off', ratingManualOff ? 'true' : 'false');
+        }
+        ALL_FLAG_KEYS.forEach(k => {
+            if (k in flags) setFeatureFlag(k, !!flags[k], true);
+        });
+        if (flags.rumble === true) ensureRumbleWorkers();
+        else if (flags.rumble === false) stopRumbleWorkers();
+        if (flags.automove === false) cancelAutoMove();
+        if (flags.roundask === false) { roundModalOpen = false; roundModal.classList.remove('visible'); }
+        try {
+            renderInsight(); renderInsightExtra(); renderCoords();
+            renderPawnRadar(); renderThreatRadar(); renderHang(); renderGifts();
+            if (!flags.bookline) hideBookLine();
+            if (!flags.reply) clearReply();
+            if (!flags.mood) moodChip.classList.remove('visible');
+            if (!flags.chat) chatBubble.classList.remove('show');
+        } catch (e) {}
+    }
+    function applyGamePreset(p, announce) {
+        if (!p || !p.data) return;
+        if (featClassic) setClassicMode(false);
+        const oldSource = engineSource;
+        const oldHash = engineHash;
+        const d = Object.assign(baseGameData(), p.data);
+        if (Object.prototype.hasOwnProperty.call(STYLE_NAMES, d.engineStyle)) engineStyle = d.engineStyle;
+        if (d.styleMode === 'contempt' || d.styleMode === 'algorithm') styleMode = d.styleMode;
+        if (TEMPO[d.tempoMode]) tempoMode = d.tempoMode;
+        const t = parseInt(d.time, 10); if (isFinite(t) && t >= 100 && t <= 120000) engineMoveTime = t;
+        const dp = parseInt(d.depth, 10); if (isFinite(dp) && dp >= 4 && dp <= 150) engineDepth = dp;
+        const hs = parseInt(d.hash, 10); if (HASH_OPTIONS.includes(hs)) engineHash = hs;
+        if (['github', 'local', 'nnue'].includes(d.engineSource)) engineSource = d.engineSource;
+        if (['w', 'b', 'auto'].includes(d.side)) sideTab = d.side;
+        if (['all', 'aggressive', 'trap', 'mate', 'classic', 'positional'].includes(d.cat)) catTab = d.cat;
+        if (d.opening === 'auto' || d.opening === 'none' || OPENING_META[d.opening]) openingChoice = d.opening;
+        if (THEMES.some(x => x.id === d.theme)) uiTheme = d.theme;
+        const da = parseFloat(d.delayA); autoDelayA = isFinite(da) && da >= 0 ? da : 0.4;
+        const db = parseFloat(d.delayB); autoDelayB = isFinite(db) && db > 0 ? db : NaN;
+        if (['normal', 'pre', 'analysis'].includes(d.autoMoveMode)) autoMoveMode = d.autoMoveMode;
+        randomStyle = d.randomStyle === 'human' ? 'human' : 'plain';
+        const rw = parseFloat(d.randomWindow); randomWindow = isFinite(rw) && rw >= 0 ? rw : 30;
+        const hw = parseFloat(d.humanWeight); humanRandomWeight = isFinite(hw) && hw >= 0 ? hw : 100;
+        const hj = parseFloat(d.humanJitter); humanRandomJitter = isFinite(hj) && hj >= 0 ? hj : 35;
+        applyFlags(d.flags);
+        timeIsCustom = !TIME_OPTIONS.includes(engineMoveTime);
+        depthIsCustom = !DEPTH_OPTIONS.includes(engineDepth);
+        timeCustomInput.value = String(engineMoveTime);
+        depthCustomInput.value = String(engineDepth);
+        persistSettings();
+        overlayHost.dataset.theme = uiTheme; ensureMonoFonts();
+        timeSelect.value = timeIsCustom ? 'custom' : String(engineMoveTime);
+        depthSelect.value = depthIsCustom ? 'custom' : String(engineDepth);
+        hashSelect.value = String(engineHash);
+        themeSelect.value = uiTheme;
+        engineSrcSelect.value = engineSource;
+        autoDelayAInput.value = String(autoDelayA);
+        autoDelayBInput.value = isFinite(autoDelayB) ? String(autoDelayB) : '';
+        updateCustomBox();
+        if (oldHash !== engineHash) {
+            engineCache.clear(); positionSeen.clear(); lastFenKeySeen = '';
+            if (engine && isEngineReady && typeof engine.postMessage === 'function') {
+                engine.postMessage(`setoption name Hash value ${engineHash}`);
+                if (featRumble && rumbleWorkers.length) {
+                    rumbleWorkers.forEach(w => { try { w.postMessage(`setoption name Hash value ${Math.max(32, Math.floor(engineHash / RUMBLE_SIZE))}`); } catch (e) {} });
+                }
+            }
+        }
+        const sourceChanged = oldSource !== engineSource;
+        markTabs(styleTabs, engineStyle); markTabs(styleModeTabs, styleMode);
+        markTabs(tempoTabs, tempoMode); markTabs(autoModeTabs, autoMoveMode);
+        markTabs(sideTabs, sideTab); markTabs(catTabs, catTab);
+        const rsTabs = menuPanel.querySelector('#ca-random-style-tabs');
+        if (rsTabs) markTabs(rsTabs, randomStyle);
+        activeGamePresetId = p.id;
+        localStorage.setItem('chess_assist_active_game_preset', p.id);
+        markFeatureTabs(); renderOpeningList(); renderPresetLists(); applyEngineStyle(); renderMenuHint();
+        if (announce && !isPanelHidden) setStatus('🎛',
+            `Пресет игры: ${p.name}${sourceChanged ? ' · источник движка — перезагрузи страницу' : ''}`, [], '#00d4ff');
+    }
+    function applyMenuPreset(p, announce) {
+        if (!p || !p.data) return;
+        if (featClassic) setClassicMode(false);
+        const d = p.data;
+        applyFlags(d.flags);
+        activeBinds = Object.assign(defaultBinds(), d.binds || {});
+        savePresets();
+        activeMenuPresetId = p.id;
+        localStorage.setItem('chess_assist_active_menu_preset', p.id);
+        markFeatureTabs(); redrawActiveLine(); renderPresetLists(); renderMenuHint();
+        if (announce && !isPanelHidden) setStatus('🎛', `Пресет меню: ${p.name}`, [], '#00d4ff');
+    }
+    function renderPresetLists() {
+        const gl = menuPanel.querySelector('#ca-game-presets');
+        const ml = menuPanel.querySelector('#ca-menu-presets');
+        const row = (p, kind) =>
+            `<div class="ps-item${((kind === 'game' ? activeGamePresetId : activeMenuPresetId) === p.id) ? ' active' : ''}" data-id="${esc(p.id)}">` +
+            `<span class="ps-name">${esc(p.name)}</span>` +
+            `<span class="ps-tag">${p.system ? 'sys' : 'user'}</span>` +
+            `<span class="ps-icon" data-act="edit" title="Редактировать">✎</span>` +
+            (p.system
+                ? `<span class="ps-icon" data-act="reset" title="Сбросить системный">⟲</span>`
+                : `<span class="ps-icon del" data-act="del" title="Удалить">🗑</span>`) +
+            `</div>`;
+        if (gl) gl.innerHTML = allGamePresets().map(p => row(p, 'game')).join('');
+        if (ml) ml.innerHTML = allMenuPresets().map(p => row(p, 'menu')).join('');
+    }
+
+    function renderMenuHint() {
+        const el = menuPanel.querySelector('#ca-menu-hint');
+        if (!el) return;
+        const b = k => esc(canonBind(activeBinds[k]) || '—');
+        el.innerHTML = [
+            `${b('best')} — лучший ход · ${b('three')} — 3 хода вперёд`,
+            `${b('forecast')} — прогноз · ${b('color')} — цвет · ${b('flip')} — переворот`,
+            `${b('hide')} — скрыть всё · ${b('autoJ')} — авто-J · ${b('menu')} — меню · ${b('reset')} — сброс · ${b('forecastStop')} — стоп`,
+            `${b('pawn')} — радар пешек · ${b('threat')} — угрозы · ${b('hang')} — висящие · ${b('gifts')} — подарки`,
+            `${b('reply')} — ответ · ${b('only')} — единственный · ${b('combo')} — комбо`,
+            `прогноз покадрово: ${b('forecastPause')} — пауза, ${b('forecastBack')} — назад, ${b('forecastNext')} — вперёд`,
+            '💾 память: хэш 128–1024 МБ · кэш позиций ускоряет повторный поиск',
+            '🎨 темы и «своё» время/глубина — вверху меню',
+            '⚔️ борьба крутяк: 3 Stockfish с разными стилями голосуют за ход',
+            '⏱ темп: blitz 0 мс, bullet 0–100 мс, slow 9 с и 12 линий',
+            '🎛 пресеты: ✎ редактировать · 🗑 удалить свой · ⟲ сбросить системный',
+            `🎲 рандом: ${randomStyle === 'human' ? 'человечный — по сложности хода соперника' : 'обычный — static/random'}`
+        ].join('<br>');
+    }
+    renderMenuHint();
+
+    const GAME_FIELDS = [
+        { k: 'engineStyle', label: 'Стиль', type: 'select', options: Object.keys(STYLE_NAMES).map(k => [k, STYLE_NAMES[k]]) },
+        { k: 'styleMode', label: 'Режим стиля', type: 'select', options: [['algorithm', 'Алгоритм'], ['contempt', 'Contempt']] },
+        { k: 'tempoMode', label: 'Темп', type: 'select', options: Object.keys(TEMPO).map(k => [k, TEMPO[k].label]) },
+        { k: 'time', label: 'Время J, мс', type: 'number', min: 100, max: 120000, step: 100 },
+        { k: 'depth', label: 'Глубина', type: 'number', min: 4, max: 150, step: 1 },
+        { k: 'hash', label: 'Память, МБ', type: 'select', options: HASH_OPTIONS.map(h => [h, `${h} МБ`]) },
+        { k: 'engineSource', label: 'Источник движка', type: 'select', options: [['github', 'GitHub'], ['nnue', 'NNUE'], ['local', 'Локальный']] },
+        { k: 'side', label: 'Сторона', type: 'select', options: [['w', 'Белые'], ['b', 'Чёрные'], ['auto', 'Авто']] },
+        { k: 'cat', label: 'Категория', type: 'select', options: [['all', 'Все'], ['aggressive', 'Агрессивный'], ['trap', 'Ловушка'], ['mate', 'Мат'], ['classic', 'Классика'], ['positional', 'Позиция']] },
+        { k: 'opening', label: 'Дебют', type: 'select', options: [['auto', '🔍 Авто'], ['none', '— движок сам —']].concat(Object.keys(OPENING_META).map(k => [k, OPENING_META[k].name])) },
+        { k: 'delayA', label: 'Задержка от, с', type: 'number', min: 0, max: 30, step: 0.1 },
+        { k: 'delayB', label: 'Задержка до, с', type: 'number', min: 0, max: 30, step: 0.1 },
+        { k: 'autoMoveMode', label: 'Режим авто', type: 'select', options: [['normal', 'Обычный'], ['pre', 'ПреМув'], ['analysis', 'Анализ']] },
+        { k: 'randomStyle', label: 'Стиль рандома', type: 'select', options: [['plain', 'обычный'], ['human', 'человечный']] },
+        { k: 'randomWindow', label: 'Окно рандома, cp', type: 'number', min: 0, max: 500, step: 5 },
+        { k: 'humanWeight', label: 'Вес сложности, %', type: 'number', min: 0, max: 200, step: 5 },
+        { k: 'humanJitter', label: 'Джиттер, %', type: 'number', min: 0, max: 100, step: 5 }
+    ];
+    const pmTitle = presetModal.querySelector('#ca-pm-title');
+    const pmSub = presetModal.querySelector('#ca-pm-sub');
+    const pmBody = presetModal.querySelector('#ca-pm-body');
+    const pmDelete = presetModal.querySelector('#ca-pm-delete');
+    const pmReset = presetModal.querySelector('#ca-pm-reset');
+    let pmContext = null;
+
+    function fieldHtml(f, value) {
+        const id = `pmf_${f.k}`;
+        let input;
+        if (f.type === 'select') {
+            input = `<select id="${id}">` + f.options.map(o =>
+                `<option value="${esc(o[0])}"${String(value) === String(o[0]) ? ' selected' : ''}>${esc(o[1])}</option>`).join('') + `</select>`;
+        } else {
+            input = `<input id="${id}" type="${f.type}" value="${esc(value)}"` +
+                (f.min !== undefined ? ` min="${f.min}"` : '') +
+                (f.max !== undefined ? ` max="${f.max}"` : '') +
+                (f.step !== undefined ? ` step="${f.step}"` : '') + `>`;
+        }
+        return `<div class="preset-field"><label for="${id}">${esc(f.label)}</label>${input}</div>`;
+    }
+    function flagsHtml(flags) {
+        return `<div class="preset-section">Фишки</div><div class="preset-flags">` +
+            ALL_FLAG_KEYS.map(k =>
+                `<label><input type="checkbox" data-flag="${k}"${flags && flags[k] ? ' checked' : ''}>${esc(FLAG_LABELS[k] || k)}</label>`).join('') +
+            `</div>`;
+    }
+    function openPresetEditor(kind, id, isNew) {
+        const p = isNew ? null : findPreset(kind, id);
+        if (!isNew && !p) return;
+        const data = isNew
+            ? (kind === 'game' ? gameDataFromCurrent() : menuDataFromCurrent())
+            : p.data;
+        pmContext = { kind, id: isNew ? '' : id, system: !!(p && p.system), isNew };
+        pmTitle.textContent = isNew ? 'Новый пресет' : `Пресет: ${p.name}`;
+        pmSub.textContent = kind === 'game'
+            ? 'Игровой пресет: стиль, темп, задержки и фишки.'
+            : 'Пресет меню: фишки и кейбинды. Пустой бинд отключает клавишу.';
+        let html = `<div class="preset-field"><label for="pmf_name">Название</label><input id="pmf_name" type="text" value="${esc(isNew ? (kind === 'game' ? 'Мой пресет' : 'Моё меню') : p.name)}"></div>`;
+        if (kind === 'game') {
+            html += `<div class="preset-section">Игра</div><div class="preset-grid">` +
+                GAME_FIELDS.map(f => fieldHtml(f, data[f.k])).join('') + `</div>` + flagsHtml(data.flags);
+        } else {
+            html += flagsHtml(data.flags);
+            html += `<div class="preset-section">Кейбинды</div><div class="preset-grid">` +
+                BIND_ACTIONS.map(a => fieldHtml({ k: 'bind_' + a.id, label: a.label, type: 'text' }, (data.binds || {})[a.id] || '')).join('') + `</div>`;
+        }
+        pmBody.innerHTML = html;
+        pmDelete.style.display = (p && !p.system) ? '' : 'none';
+        pmReset.style.display = (p && p.system) ? '' : 'none';
+        presetModal.classList.add('visible');
+    }
+    function closePresetEditor() {
+        presetModal.classList.remove('visible');
+        pmContext = null;
+    }
+    function readEditorData() {
+        const name = pmBody.querySelector('#pmf_name').value.trim() || 'Без имени';
+        const flags = {};
+        pmBody.querySelectorAll('[data-flag]').forEach(el => { flags[el.dataset.flag] = !!el.checked; });
+        if (pmContext.kind === 'game') {
+            const d = {};
+            GAME_FIELDS.forEach(f => {
+                const el = pmBody.querySelector('#pmf_' + f.k);
+                d[f.k] = f.type === 'number' ? parseFloat(el.value) : el.value;
+            });
+            d.flags = flags;
+            return { name, data: d };
+        }
+        const binds = {};
+        BIND_ACTIONS.forEach(a => {
+            const el = pmBody.querySelector('#pmf_bind_' + a.id);
+            binds[a.id] = el ? canonBind(el.value.slice(0, 16)) : '';
+        });
+        return { name, data: { flags, binds } };
+    }
+    function bindsValid(data) {
+        const seen = {};
+        for (const a of BIND_ACTIONS) {
+            const b = data.binds && data.binds[a.id];
+            if (!b) continue;
+            if (seen[b]) return `Клавиша «${b}» назначена на две команды`;
+            seen[b] = a.id;
+        }
+        return '';
+    }
+    function saveEditor() {
+        if (!pmContext) return;
+        const { name, data } = readEditorData();
+        if (pmContext.kind === 'menu') {
+            const err = bindsValid(data);
+            if (err) { pmSub.textContent = err; return; }
+        }
+        const kind = pmContext.kind;
+        let targetId = pmContext.id;
+        if (kind === 'game') {
+            if (pmContext.system) {
+                gameOverrides[pmContext.id] = { name, data };
+            } else if (pmContext.isNew) {
+                targetId = 'g' + Date.now().toString(36);
+                (userGamePresets = Array.isArray(userGamePresets) ? userGamePresets : []).push({ id: targetId, name, system: false, data });
+            } else {
+                const p = userGamePresets.find(x => x.id === pmContext.id);
+                if (p) { p.name = name; p.data = data; }
+            }
+        } else {
+            if (pmContext.system) {
+                menuOverrides[pmContext.id] = { name, data };
+            } else if (pmContext.isNew) {
+                targetId = 'm' + Date.now().toString(36);
+                (userMenuPresets = Array.isArray(userMenuPresets) ? userMenuPresets : []).push({ id: targetId, name, system: false, data });
+            } else {
+                const p = userMenuPresets.find(x => x.id === pmContext.id);
+                if (p) { p.name = name; p.data = data; }
+            }
+        }
+        savePresets();
+        closePresetEditor();
+        const saved = findPreset(kind, targetId);
+        if (kind === 'game') applyGamePreset(saved, true);
+        else applyMenuPreset(saved, true);
+    }
+    function deleteEditor() {
+        if (!pmContext || pmContext.system || pmContext.isNew) return;
+        if (pmContext.kind === 'game') {
+            userGamePresets = userGamePresets.filter(x => x.id !== pmContext.id);
+            if (activeGamePresetId === pmContext.id) { activeGamePresetId = ''; localStorage.removeItem('chess_assist_active_game_preset'); }
+        } else {
+            userMenuPresets = userMenuPresets.filter(x => x.id !== pmContext.id);
+            if (activeMenuPresetId === pmContext.id) { activeMenuPresetId = ''; localStorage.removeItem('chess_assist_active_menu_preset'); }
+        }
+        savePresets();
+        closePresetEditor();
+        renderPresetLists();
+    }
+    function resetEditor() {
+        if (!pmContext || !pmContext.system) return;
+        if (pmContext.kind === 'game') { delete gameOverrides[pmContext.id]; }
+        else { delete menuOverrides[pmContext.id]; }
+        savePresets();
+        const id = pmContext.id, kind = pmContext.kind;
+        closePresetEditor();
+        const p = findPreset(kind, id);
+        if (kind === 'game') applyGamePreset(p, true); else applyMenuPreset(p, true);
+    }
+    presetModal.querySelector('#ca-pm-save').addEventListener('click', saveEditor);
+    presetModal.querySelector('#ca-pm-cancel').addEventListener('click', closePresetEditor);
+    pmDelete.addEventListener('click', deleteEditor);
+    pmReset.addEventListener('click', resetEditor);
+    presetModal.addEventListener('click', (e) => { if (e.target === presetModal) closePresetEditor(); });
+
+    function hookPresetList(selector, kind) {
+        const list = menuPanel.querySelector(selector);
+        if (!list) return;
+        list.addEventListener('click', (e) => {
+            const icon = e.target.closest('.ps-icon');
+            const item = e.target.closest('.ps-item');
+            if (!item) return;
+            const id = item.dataset.id;
+            if (icon) {
+                const act = icon.dataset.act;
+                if (act === 'edit') openPresetEditor(kind, id, false);
+                else if (act === 'del' || act === 'reset') {
+                    if (kind === 'game') {
+                        if (act === 'del') { userGamePresets = userGamePresets.filter(x => x.id !== id); if (activeGamePresetId === id) { activeGamePresetId = ''; localStorage.removeItem('chess_assist_active_game_preset'); } }
+                        else delete gameOverrides[id];
+                    } else {
+                        if (act === 'del') { userMenuPresets = userMenuPresets.filter(x => x.id !== id); if (activeMenuPresetId === id) { activeMenuPresetId = ''; localStorage.removeItem('chess_assist_active_menu_preset'); } }
+                        else delete menuOverrides[id];
+                    }
+                    savePresets(); renderPresetLists();
+                    const p = findPreset(kind, id);
+                    if (p) { if (kind === 'game') applyGamePreset(p, false); else applyMenuPreset(p, false); }
+                }
+                return;
+            }
+            const p = findPreset(kind, id);
+            if (!p) return;
+            if (kind === 'game') applyGamePreset(p, true); else applyMenuPreset(p, true);
+        });
+    }
+    hookPresetList('#ca-game-presets', 'game');
+    hookPresetList('#ca-menu-presets', 'menu');
+    menuPanel.querySelector('#ca-game-preset-add').addEventListener('click', () => openPresetEditor('game', '', true));
+    menuPanel.querySelector('#ca-menu-preset-add').addEventListener('click', () => openPresetEditor('menu', '', true));
+    menuPanel.querySelector('#ca-presets-json').addEventListener('click', () => {
+        const payload = JSON.stringify({
+            game: userGamePresets, menu: userMenuPresets,
+            gameOverrides, menuOverrides, binds: activeBinds
+        }, null, 2);
+        const raw = window.prompt('Скопируй или вставь JSON пресетов', payload);
+        if (raw === null) return;
+        try {
+            const j = JSON.parse(raw);
+            if (Array.isArray(j.game)) userGamePresets = j.game;
+            if (Array.isArray(j.menu)) userMenuPresets = j.menu;
+            if (j.gameOverrides && typeof j.gameOverrides === 'object') gameOverrides = j.gameOverrides;
+            if (j.menuOverrides && typeof j.menuOverrides === 'object') menuOverrides = j.menuOverrides;
+            if (j.binds && typeof j.binds === 'object') activeBinds = Object.assign(defaultBinds(), j.binds);
+            savePresets(); renderPresetLists(); renderMenuHint();
+            const gp = findPreset('game', activeGamePresetId);
+            const mp = findPreset('menu', activeMenuPresetId);
+            if (gp) applyGamePreset(gp, false);
+            if (mp) applyMenuPreset(mp, false);
+            if (!isPanelHidden) setStatus('⇅', 'Пресеты импортированы', [], '#00ff88');
+        } catch (e) {
+            if (!isPanelHidden) setStatus('⇅', 'JSON не распознан', [], '#ff5c5c');
+        }
+    });
+
+    const randomStyleTabs = menuPanel.querySelector('#ca-random-style-tabs');
+    markTabs(randomStyleTabs, randomStyle);
+    randomStyleTabs.addEventListener('click', (e) => {
+        const tab = e.target.closest('.tab');
+        if (!tab) return;
+        randomStyle = tab.dataset.v === 'human' ? 'human' : 'plain';
+        localStorage.setItem('chess_assist_random_style', randomStyle);
+        markTabs(randomStyleTabs, randomStyle);
+        autoDelayStatus();
+    });
+    renderPresetLists();
+
     // ── настройки движка и фишек ─────────────────────────────────
     const featureTabs = menuPanel.querySelector('#ca-feature-tabs');
     const radarTabs = menuPanel.querySelector('#ca-radar-tabs');
@@ -2850,9 +3563,7 @@
     autoDelayBInput.value = isFinite(autoDelayB) ? String(autoDelayB) : '';
     function autoDelayStatus() {
         if (!isPanelHidden) setStatus('⏱',
-            isFinite(autoDelayB) && autoDelayB > autoDelayA
-                ? `Задержка авто-хода: ${autoDelayA}–${autoDelayB} с`
-                : `Задержка авто-хода: ${autoDelayA} с`, [], '#00d4ff');
+            `${isFinite(autoDelayB) && autoDelayB > autoDelayA ? `Задержка: ${autoDelayA}–${autoDelayB} с` : `Задержка: ${autoDelayA} с`} · ${randomStyle === 'human' ? 'человечный рандом' : 'обычный рандом'}`, [], '#00d4ff');
     }
     autoDelayAInput.addEventListener('change', () => {
         const v = parseFloat(autoDelayAInput.value);
@@ -2938,6 +3649,8 @@
         } else if (v === 'rating') {
             featRating = !featRating;
             localStorage.setItem('chess_assist_feat_rating', featRating ? 'true' : 'false');
+            ratingManualOff = !featRating;
+            localStorage.setItem('chess_assist_rating_manual_off', ratingManualOff ? 'true' : 'false');
             if (!featRating) {
                 clearQualityBadge();
                 baselineEval = null;
@@ -3045,7 +3758,7 @@
             localStorage.setItem('chess_assist_feat_keysonly', featKeysOnly ? 'true' : 'false');
             if (!isPanelHidden) setStatus('🔑',
                 featKeysOnly ? 'Только бинды J K F1 F2 F3 [ O'
-                    : 'Все бинды включены' + (featRoundAsk ? ' (F2/F3 всё ещё заблокированы 🔁)' : ''), [], '#fbbf24');
+                    : 'Все бинды включены' + (featRoundAsk ? ' (цвет/переворот заблокированы 🔁)' : ''), [], '#fbbf24');
         } else if (v === 'rumble') {
             featRumble = !featRumble;
             localStorage.setItem('chess_assist_feat_rumble', featRumble ? 'true' : 'false');
@@ -4245,10 +4958,43 @@
         }
     }
 
+    function opponentDifficulty() {
+        return Math.max(0, Math.min(1, lastOppDifficulty));
+    }
+
+    function heuristicOpponentDifficulty(prevFen, fen) {
+        try {
+            if (typeof Chess === 'undefined') return 0.5;
+            const mv = detectPlayedMove(prevFen, fen);
+            if (!mv || !mv.uci || mv.uci.length < 4) return 0.5;
+            const chess = new Chess(prevFen);
+            const from = mv.uci.slice(0, 2), to = mv.uci.slice(2, 4);
+            const captured = chess.get(to);
+            const m = chess.move({ from, to, promotion: mv.uci[4] || 'q' });
+            if (!m) return 0.5;
+            const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+            let d = 0.42;
+            if (captured) d += Math.min(0.28, (VAL[captured.type] || 0) * 0.032);
+            if (/[+#]/.test(m.san)) d += 0.2;
+            if (m.piece === 'k') d += 0.1;
+            if (m.piece === 'q') d += 0.08;
+            return Math.max(0, Math.min(1, d));
+        } catch (e) { return 0.5; }
+    }
+
     function autoMoveDelayMs() {
         const a = isFinite(autoDelayA) ? autoDelayA : 0;
-        if (!isFinite(autoDelayB) || autoDelayB <= a) return Math.round(a * 1000);
-        return Math.round((a + Math.random() * (autoDelayB - a)) * 1000);
+        const plain = (!isFinite(autoDelayB) || autoDelayB <= a)
+            ? a : a + Math.random() * (autoDelayB - a);
+        if (randomStyle !== 'human') return Math.round(plain * 1000);
+
+        // человечный стиль: сложный ход соперника → длиннее «думаем», зевок → быстрее
+        const diff = opponentDifficulty();
+        const weight = Math.max(0, humanRandomWeight) / 100;
+        const jitter = Math.max(0, humanRandomJitter) / 100;
+        const factor = Math.max(0.05, 1 + (diff - 0.5) * 2 * weight);
+        const jit = jitter > 0 ? (1 + (Math.random() * 2 - 1) * jitter) : 1;
+        return Math.max(0, Math.round(plain * factor * jit * 1000));
     }
 
     function performAutoMove(uci) {
@@ -4723,7 +5469,10 @@
         // 🎲 непредсказуемость: случайный ход среди равных по оценке
         if (featRandom && currentMode === 'j' && !styleApplied && !featRumble) {
             const bs = multipvMoves[0].score;
-            const pool = multipvMoves.filter(m => bs - m.score <= 30 * wide);
+            const wCp = randomStyle === 'human'
+                ? randomWindow * (1 + (1 - opponentDifficulty()) * 0.8)
+                : randomWindow;
+            const pool = multipvMoves.filter(m => bs - m.score <= wCp * wide);
             if (pool.length > 1) {
                 const pick = pool[(Math.random() * pool.length) | 0];
                 selectedMove = pick.move; selectedPv = pick.pv || pick.move;
@@ -4954,6 +5703,15 @@
         const deltaText = isOpponent
             ? `тебе ${sign}${(shownDelta / 100).toFixed(2)}`
             : `${sign}${(shownDelta / 100).toFixed(2)}`;
+
+        // сложность хода соперника для «человечного» рандома между авто-ходами
+        if (isOpponent) {
+            const byKind = { brilliant: 1, great: 0.85, best: 0.78, good: 0.58, inaccuracy: 0.4, mistake: 0.22, blunder: 0.06 };
+            let d = byKind[kind] !== undefined ? byKind[kind] : 0.5;
+            d -= Math.max(-0.25, Math.min(0.25, shownDelta / 400));
+            lastOppDifficulty = Math.max(0, Math.min(1, d));
+            lastOppDifficultyAt = Date.now();
+        }
 
         showMoveQuality(p.mv.to, kind);
         recordMoveLog(kind, p.mv.uci, !!isOpponent);
@@ -5469,7 +6227,6 @@
     }
 
     setInterval(() => {
-        if (!featRating) return;
         const fen = getFEN();
         if (!fen) return;
         if (!lastBoardFen) { lastBoardFen = fen; return; }
@@ -5477,6 +6234,13 @@
 
         const prevFen = lastBoardFen;
         lastBoardFen = fen;
+
+        // соперник только что сходил — грубая сложность хода без движка
+        if (fen.split(' ')[1] === myColor && Date.now() - lastOppDifficultyAt > 8000) {
+            lastOppDifficulty = heuristicOpponentDifficulty(prevFen, fen);
+            lastOppDifficultyAt = Date.now();
+        }
+        if (!featRating) return;
 
         // движок занят — запомним ход, оценим сразу после bestmove
         if (isCalculating) {
@@ -5525,37 +6289,49 @@
 
     window.addEventListener('keydown', (e) => {
         const key = e.key.toLowerCase();
+        currentKeyTokens = keyTokens(e);
+        const realT = realTarget(e);
+        if (isTypingTarget(realT)) return;
+        if (presetModal && presetModal.contains(realT)) {
+            if (e.key === 'Escape') { closePresetEditor(); return; }
+            return;
+        }
+        const CORE_BINDS = ['hide', 'color', 'flip', 'menu', 'best', 'three', 'forecast',
+            'forecastPause', 'forecastBack', 'forecastNext', 'forecastStop'];
+        const CLASSIC_BINDS = CORE_BINDS.concat(['reset']);
         // в режиме «классика» новые кейбинды не работают
-        if (featClassic && (['p','t','h','r','y','c','g'].includes(key) ||
-            ['KeyP','KeyT','KeyH','KeyR','KeyY','KeyC','KeyG'].includes(e.code))) return;
+        if (featClassic) {
+            const anyNonCore = BIND_ACTIONS.some(a => !CLASSIC_BINDS.includes(a.id) && bound(a.id));
+            if (anyNonCore) return;
+            if (!/^[0-9]$/.test(key) && !CLASSIC_BINDS.some(bound)) return;
+        }
         // безопасный режим: всё, кроме J K F1 F2 F3 [ O.
         // во время F1-прогноза дополнительно разрешаем Esc / Space / Q / E
-        if (featKeysOnly && !['j','k','f1','f2','f3','[','o'].includes(key)) {
+        if (featKeysOnly && !CORE_BINDS.some(bound)) {
             const forecastOn = !!(futureActive || futureChain || futurePlayMoves.length || futurePlayTimer);
-            const playbackKey = key === 'escape' || key === 'q' || key === 'e' ||
-                key === ' ' || e.code === 'Space';
+            const playbackKey = ['forecastPause', 'forecastBack', 'forecastNext', 'forecastStop'].some(bound);
             if (!(forecastOn && playbackKey)) return;
         }
 
-        if (key === ']' || e.code === 'BracketRight') {
-            if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable) return;
+        if (bound('autoJ')) {
+            if (isTypingTarget(realT)) return;
             featAutoJ = !featAutoJ;
             localStorage.setItem('chess_assist_feat_autoj', featAutoJ ? 'true' : 'false');
             autoJLastFen = '';
             markFeatureTabs();
-            if (!isPanelHidden) setStatus('🤖', featAutoJ ? 'Авто-J вкл (])' : 'Авто-J выкл (])', [], '#00ff88');
+            if (!isPanelHidden) setStatus('🤖', `${featAutoJ ? 'Авто-J вкл' : 'Авто-J выкл'} (${canonBind(activeBinds.autoJ) || '—'})`, [], '#00ff88');
             return;
         }
 
-        if (key === '[' || e.code === 'BracketLeft') {
-            if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable) return;
+        if (bound('hide')) {
+            if (isTypingTarget(realT)) return;
             togglePanel();
             return;
         }
 
         // P - РАДАР ПЕШЕК СОПЕРНИКА
-        if (key === 'p' || e.code === 'KeyP') {
-            if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable) return;
+        if (bound('pawn')) {
+            if (isTypingTarget(realT)) return;
             featPawnRadar = !featPawnRadar;
             localStorage.setItem('chess_assist_feat_pawn', featPawnRadar ? 'true' : 'false');
             markFeatureTabs();
@@ -5571,32 +6347,31 @@
         }
 
         // C — КОМБО (Y+R+H+J)
-        if (key === 'c' || e.code === 'KeyC') {
-            if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable) return;
+        if (bound('combo')) {
+            if (isTypingTarget(realT)) return;
             setCombo(!featCombo);
             return;
         }
 
         // T / H / R / Y — полезные радары и предупреждения
-        if (key === 't' || key === 'h' || key === 'r' || key === 'y' || key === 'g' ||
-            e.code === 'KeyT' || e.code === 'KeyH' || e.code === 'KeyR' || e.code === 'KeyY' || e.code === 'KeyG') {
-            if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable) return;
-            if (key === 't' || e.code === 'KeyT') {
+        if (['threat', 'hang', 'reply', 'gifts', 'only'].some(bound)) {
+            if (isTypingTarget(realT)) return;
+            if (bound('threat')) {
                 featThreatRadar = !featThreatRadar;
                 localStorage.setItem('chess_assist_feat_threat', featThreatRadar ? 'true' : 'false');
                 if (featThreatRadar) { threatRadarFen = ''; renderThreatRadar(); } else threatLayer.innerHTML = '';
                 if (!isPanelHidden) setStatus('🎯', featThreatRadar ? `Все угрозы: ${threatRadarCount} под боем` : 'Радар угроз выкл', [], '#fbbf24');
-            } else if (key === 'h' || e.code === 'KeyH') {
+            } else if (bound('hang')) {
                 featHang = !featHang;
                 localStorage.setItem('chess_assist_feat_hang', featHang ? 'true' : 'false');
                 if (featHang) { hangFen = ''; renderHang(); } else hangLayer.innerHTML = '';
                 if (!isPanelHidden) setStatus('⚠️', featHang ? `Висящие фигуры: ${hangCount}` : 'Детектор висящих выкл', [], '#e879f9');
-            } else if (key === 'r' || e.code === 'KeyR') {
+            } else if (bound('reply')) {
                 featReply = !featReply;
                 localStorage.setItem('chess_assist_feat_reply', featReply ? 'true' : 'false');
                 if (!featReply) clearReply();
                 if (!isPanelHidden) setStatus('↩', featReply ? 'Ответ соперника: вкл (после твоего хода)' : 'Ответ соперника выкл', [], '#ff7849');
-            } else if (key === 'g' || e.code === 'KeyG') {
+            } else if (bound('gifts')) {
                 featGifts = !featGifts;
                 localStorage.setItem('chess_assist_feat_gifts', featGifts ? 'true' : 'false');
                 if (featGifts) { giftFen = ''; renderGifts(); } else giftLayer.innerHTML = '';
@@ -5611,17 +6386,17 @@
         }
 
         // F2/F3 заблокированы, если включено подтверждение нового раунда
-        if (featRoundAsk && (key === 'f2' || e.code === 'F2' || key === 'f3' || e.code === 'F3')) return;
+        if (featRoundAsk && (bound('color') || bound('flip'))) return;
 
         // F2 - СМЕНА ЦВЕТА
-        if (key === 'f2' || e.code === 'F2') {
+        if (bound('color')) {
             e.preventDefault();
             applyColorSwap();
             return;
         }
 
         // F3 - ПЕРЕВОРОТ ДОСКИ ДЛЯ ОТРИСОВКИ
-        if (key === 'f3' || e.code === 'F3') {
+        if (bound('flip')) {
             e.preventDefault();
             forceFlipped = !forceFlipped;
             localStorage.setItem('chess_assist_flip', forceFlipped);
@@ -5661,22 +6436,22 @@
         }
 
         // ── ДОБАВЛЕНО v44.1: O — меню стиля/дебюта ──
-        if (key === 'o' || e.code === 'KeyO') {
-            if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable) return;
-            if (menuPanel.contains(document.activeElement)) return;
+        if (bound('menu')) {
+            if (isTypingTarget(realT)) return;
+            if (menuPanel.contains(realT)) return;
             if (isPanelHidden) togglePanel(); // O возвращает всё и открывает меню
             toggleMenu();
             return;
         }
 
-        if (key === 'j' || e.code === 'KeyJ') {
-            if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable) return;
+        if (bound('best')) {
+            if (isTypingTarget(realT)) return;
             if (featCombo) comboJ(); else doJ();
             return;
         }
 
-        if (key === 'k' || e.code === 'KeyK') {
-            if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable) return;
+        if (bound('three')) {
+            if (isTypingTarget(realT)) return;
             if (isCalculating || !isEngineReady || !engine) return;
             removeHighlights(); activeLine = []; multipvMoves = []; currentFen = getFEN(); currentMode = 'k';
             hideFutureRibbon(); hideBookLine(); futureSans = []; futureChain = null; clearReply(); clearFuturePlayback();
@@ -5687,7 +6462,7 @@
             startEngineSearch(currentFen, engineDepth, Math.max(3500, engineMoveTime));
         }
 
-        if (key === 'f1' || e.code === 'F1') {
+        if (bound('forecast')) {
             e.preventDefault();
             if (futureActive || futurePlayMoves.length) { cancelWholeGame(); return; }   // повторный F1 — остановить
             if (isCalculating || !isEngineReady || !engine) return;
@@ -5696,22 +6471,21 @@
         }
 
         // управление покадровым прогнозом
-        if (futurePlayMoves.length && (e.code === 'Space' || key === 'q' || key === 'e' ||
-            e.code === 'KeyQ' || e.code === 'KeyE')) {
+        if (futurePlayMoves.length && ['forecastPause', 'forecastBack', 'forecastNext'].some(bound)) {
             e.preventDefault();
-            if (e.code === 'Space') toggleFuturePlayback();
-            else stepFuturePlayback(key === 'e' || e.code === 'KeyE' ? 1 : -1);
+            if (bound('forecastPause')) toggleFuturePlayback();
+            else stepFuturePlayback(bound('forecastNext') ? 1 : -1);
             return;
         }
 
-        if (key === 'escape') {
+        if (bound('forecastStop')) {
             if (futureActive || futurePlayMoves.length) cancelWholeGame();
             return;
         }
 
         // L - СБРОС ЦВЕТА И ОЧИСТКА
-        if (key === 'l' || e.code === 'KeyL') {
-            if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable) return;
+        if (bound('reset')) {
+            if (isTypingTarget(realT)) return;
             cancelWholeGame();
             removeHighlights(); activeLine = []; isChoosingFuture = false;
             hideFutureRibbon(); hideBookLine(); futureSans = []; futureChain = null; clearReply(); clearFuturePlayback();
@@ -6009,16 +6783,23 @@
         startEngineSearch(currentFen, engineDepth, engineMoveTime);
     }
 
+    // Ручное выключение «★ ходы» перебивает комбо, авто-J и пресеты
+    function forceRatingOn() {
+        if (ratingManualOff || featRating) return;
+        featRating = true;
+        localStorage.setItem('chess_assist_feat_rating', 'true');
+    }
+
     // ── КОМБО: C — переключатель режима, J меняет поведение ─────
     function setCombo(on) {
         featCombo = on;
         localStorage.setItem('chess_assist_feat_combo', on ? 'true' : 'false');
         if (on) {
-            featOnly = true; featReply = true; featHang = true; featRating = true;
+            featOnly = true; featReply = true; featHang = true;
+            forceRatingOn();
             localStorage.setItem('chess_assist_feat_only', 'true');
             localStorage.setItem('chess_assist_feat_reply', 'true');
             localStorage.setItem('chess_assist_feat_hang', 'true');
-            localStorage.setItem('chess_assist_feat_rating', 'true');
             hangFen = ''; renderHang();
             markFeatureTabs();
             if (!isPanelHidden) setStatus('🧠', 'Комбо вкл — J теперь Y+R+H+ход', [], '#00ff88');
@@ -6038,7 +6819,7 @@
         if (!featOnly) { featOnly = true; localStorage.setItem('chess_assist_feat_only', 'true'); }
         if (!featReply) { featReply = true; localStorage.setItem('chess_assist_feat_reply', 'true'); }
         if (!featHang) { featHang = true; localStorage.setItem('chess_assist_feat_hang', 'true'); hangFen = ''; renderHang(); }
-        if (!featRating) { featRating = true; localStorage.setItem('chess_assist_feat_rating', 'true'); }
+        forceRatingOn();
         markFeatureTabs();
         doJ();
     }
@@ -6084,12 +6865,12 @@
             default: return false;
         }
     }
-    function setFeatureFlag(k, v) {
+    function setFeatureFlag(k, v, force) {
         switch (k) {
             case 'king': featKing = v; break;
             case 'stale': featStale = v; break;
             case 'eval': featEval = v; break;
-            case 'rating': featRating = v; break;
+            case 'rating': if (v && ratingManualOff && !force) return; featRating = v; break;
             case 'check': featNextCheck = v; break;
             case 'graph': featGraph = v; break;
             case 'alerts': featAlerts = v; break;
@@ -6177,6 +6958,14 @@
 
     renderCoords();
     ensureMonoFonts();
-    caAutoDebug('loaded', { featAutoMove: featAutoMove, tempoMode: tempoMode, engineStyle: engineStyle });
+    if (activeGamePresetId) {
+        const gp = findPreset('game', activeGamePresetId);
+        if (gp) applyGamePreset(gp, false);
+    }
+    if (activeMenuPresetId) {
+        const mp = findPreset('menu', activeMenuPresetId);
+        if (mp) applyMenuPreset(mp, false);
+    }
+    caAutoDebug('loaded', { featAutoMove: featAutoMove, tempoMode: tempoMode, engineStyle: engineStyle, randomStyle: randomStyle });
     initEngine();
 })();
