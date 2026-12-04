@@ -472,9 +472,13 @@
         m = /^digit([0-9])$/.exec(s); if (m) return m[1];
         return s;
     }
+    function canonBinds(v) {
+        if (!v) return [];
+        return String(v).split(/[\s,]+/).map(canonBind).filter(Boolean);
+    }
     function bound(action) {
-        const b = canonBind(activeBinds[action]);
-        return !!currentKeyTokens && !!b && currentKeyTokens.has(b);
+        if (!currentKeyTokens) return false;
+        return canonBinds(activeBinds[action]).some(b => currentKeyTokens.has(b));
     }
     function realTarget(e) {
         return (e.composedPath && e.composedPath()[0]) || e.target;
@@ -3518,7 +3522,7 @@
     function renderMenuHint() {
         const el = menuPanel.querySelector('#ca-menu-hint');
         if (!el) return;
-        const b = k => esc(canonBind(activeBinds[k]) || '—');
+        const b = k => esc(bindLabel(k));
         el.innerHTML = [
             `${b('best')} — лучший ход · ${b('three')} — 3 хода вперёд`,
             `${b('forecast')} — прогноз · ${b('color')} — цвет · ${b('flip')} — переворот`,
@@ -3535,8 +3539,8 @@
         ].join('<br>');
     }
     function bindLabel(action) {
-        const b = canonBind(activeBinds[action]);
-        return b ? b : 'нет';
+        const bs = canonBinds(activeBinds[action]);
+        return bs.length ? bs.join(' / ') : 'нет';
     }
     function refreshPresetQuick() {
         const menuLabel = `Меню · ${bindLabel('menu')}`;
@@ -3725,7 +3729,7 @@
         pmTitle.textContent = isNew ? 'Новый пресет' : `Пресет: ${p.name}`;
         pmSub.textContent = kind === 'game'
             ? 'Игровой пресет: стиль, темп, задержки и фишки.'
-            : 'Пресет меню: фишки и кейбинды. Пустой бинд отключает клавишу.';
+            : 'Пресет меню: фишки и кейбинды. Несколько клавиш на команду — через пробел/запятую; одну клавишу можно дать нескольким командам.';
         let html = `<div class="preset-field"><label for="pmf_name">Название</label><input id="pmf_name" type="text" value="${esc(isNew ? (kind === 'game' ? 'Мой пресет' : 'Моё меню') : p.name)}"></div>`;
         if (kind === 'game') {
             html += `<div class="preset-section">Игра</div><div class="preset-grid">` +
@@ -3762,7 +3766,7 @@
         const binds = {};
         BIND_ACTIONS.forEach(a => {
             const el = pmBody.querySelector('#pmf_bind_' + a.id);
-            binds[a.id] = el ? canonBind(el.value.slice(0, 16)) : '';
+            binds[a.id] = el ? canonBinds(el.value.slice(0, 40)).join(' ') : '';
         });
         const ui = {};
         UI_FIELDS.forEach(f => {
@@ -3774,13 +3778,7 @@
         return { name, data: { flags, binds, ui } };
     }
     function bindsValid(data) {
-        const seen = {};
-        for (const a of BIND_ACTIONS) {
-            const b = data.binds && data.binds[a.id];
-            if (!b) continue;
-            if (seen[b]) return `Клавиша «${b}» назначена на две команды`;
-            seen[b] = a.id;
-        }
+        // дубли разрешены: одна клавиша может запускать несколько команд
         return '';
     }
     function saveEditor() {
@@ -6795,6 +6793,18 @@
         syncFlipToColor();
     }
 
+    const CORE_BINDS = ['hide', 'color', 'flip', 'menu', 'best', 'three', 'forecast',
+        'forecastPause', 'forecastBack', 'forecastNext', 'forecastStop'];
+    const CLASSIC_BINDS = CORE_BINDS.concat(['reset']);
+    function bindAllowed(id) {
+        if (featClassic && !CLASSIC_BINDS.includes(id)) return false;
+        if (featKeysOnly && !CORE_BINDS.includes(id)) {
+            const forecastOn = !!(futureActive || futureChain || futurePlayMoves.length || futurePlayTimer);
+            return forecastOn && ['forecastPause', 'forecastBack', 'forecastNext', 'forecastStop'].includes(id);
+        }
+        return true;
+    }
+
     window.addEventListener('keydown', (e) => {
         const key = e.key.toLowerCase();
         currentKeyTokens = keyTokens(e);
@@ -6802,233 +6812,175 @@
         if (isTypingTarget(realT)) return;
         if (presetModal && presetModal.contains(realT)) {
             if (e.key === 'Escape') { closePresetEditor(); return; }
-            if (bound('menu')) { closePresetEditor(); openMenu(); return; }
-            if (bound('hide')) { closePresetEditor(); togglePanel(); return; }
-            return;
-        }
-        const CORE_BINDS = ['hide', 'color', 'flip', 'menu', 'best', 'three', 'forecast',
-            'forecastPause', 'forecastBack', 'forecastNext', 'forecastStop'];
-        const CLASSIC_BINDS = CORE_BINDS.concat(['reset']);
-        // в режиме «классика» новые кейбинды не работают
-        if (featClassic) {
-            const anyNonCore = BIND_ACTIONS.some(a => !CLASSIC_BINDS.includes(a.id) && bound(a.id));
-            if (anyNonCore) return;
-            if (!/^[0-9]$/.test(key) && !CLASSIC_BINDS.some(bound)) return;
-        }
-        // безопасный режим: всё, кроме J K F1 F2 F3 [ O.
-        // во время F1-прогноза дополнительно разрешаем Esc / Space / Q / E
-        if (featKeysOnly && !CORE_BINDS.some(bound)) {
-            const forecastOn = !!(futureActive || futureChain || futurePlayMoves.length || futurePlayTimer);
-            const playbackKey = ['forecastPause', 'forecastBack', 'forecastNext', 'forecastStop'].some(bound);
-            if (!(forecastOn && playbackKey)) return;
-        }
-
-        if (bound('autoJ')) {
-            if (isTypingTarget(realT)) return;
-            featAutoJ = !featAutoJ;
-            localStorage.setItem('chess_assist_feat_autoj', featAutoJ ? 'true' : 'false');
-            autoJLastFen = '';
-            markFeatureTabs();
-            if (!isPanelHidden) setStatus('🤖', `${featAutoJ ? 'Авто-J вкл' : 'Авто-J выкл'} (${canonBind(activeBinds.autoJ) || '—'})`, [], '#00ff88');
+            let didModal = false;
+            if (bound('menu')) { closePresetEditor(); openMenu(); didModal = true; }
+            else if (bound('hide')) { closePresetEditor(); togglePanel(); didModal = true; }
+            if (didModal) e.preventDefault();
             return;
         }
 
-        if (bound('automove')) {
-            if (isTypingTarget(realT)) return;
-            featAutoMove = !featAutoMove;
-            localStorage.setItem('chess_assist_feat_automove', featAutoMove ? 'true' : 'false');
-            if (!featAutoMove) cancelAutoMove();
-            markFeatureTabs();
-            if (!isPanelHidden) setStatus('🤖', `${featAutoMove ? 'Авто-ход вкл' : 'Авто-ход выкл'} (${canonBind(activeBinds.automove) || '—'})`, [], '#00d4ff');
-            return;
-        }
-
-        if (bound('hide')) {
-            if (isTypingTarget(realT)) return;
-            togglePanel();
-            return;
-        }
-
-        // P - РАДАР ПЕШЕК СОПЕРНИКА
-        if (bound('pawn')) {
-            if (isTypingTarget(realT)) return;
-            featPawnRadar = !featPawnRadar;
-            localStorage.setItem('chess_assist_feat_pawn', featPawnRadar ? 'true' : 'false');
-            markFeatureTabs();
-            if (featPawnRadar) {
-                pawnRadarFen = '';
-                renderPawnRadar();
-                if (!isPanelHidden) setStatus('♟', `Радар пешек: ${pawnRadarCount} угроз`, [], '#fbbf24');
-            } else {
-                pawnLayer.innerHTML = '';
-                if (!isPanelHidden) setStatus('♟', 'Радар пешек выкл', [], '#94a3b8');
-            }
-            return;
-        }
-
-        // C — КОМБО (Y+R+H+J)
-        if (bound('combo')) {
-            if (isTypingTarget(realT)) return;
-            setCombo(!featCombo);
-            return;
-        }
-
-        // T / H / R / Y — полезные радары и предупреждения
-        if (['threat', 'hang', 'reply', 'gifts', 'only'].some(bound)) {
-            if (isTypingTarget(realT)) return;
-            if (bound('threat')) {
-                featThreatRadar = !featThreatRadar;
-                localStorage.setItem('chess_assist_feat_threat', featThreatRadar ? 'true' : 'false');
-                if (featThreatRadar) { threatRadarFen = ''; renderThreatRadar(); } else threatLayer.innerHTML = '';
-                if (!isPanelHidden) setStatus('🎯', featThreatRadar ? `Все угрозы: ${threatRadarCount} под боем` : 'Радар угроз выкл', [], '#fbbf24');
-            } else if (bound('hang')) {
-                featHang = !featHang;
-                localStorage.setItem('chess_assist_feat_hang', featHang ? 'true' : 'false');
-                if (featHang) { hangFen = ''; renderHang(); } else hangLayer.innerHTML = '';
-                if (!isPanelHidden) setStatus('⚠️', featHang ? `Висящие фигуры: ${hangCount}` : 'Детектор висящих выкл', [], '#e879f9');
-            } else if (bound('reply')) {
-                featReply = !featReply;
-                localStorage.setItem('chess_assist_feat_reply', featReply ? 'true' : 'false');
-                if (!featReply) clearReply();
-                if (!isPanelHidden) setStatus('↩', featReply ? 'Ответ соперника: вкл (после твоего хода)' : 'Ответ соперника выкл', [], '#ff7849');
-            } else if (bound('gifts')) {
-                featGifts = !featGifts;
-                localStorage.setItem('chess_assist_feat_gifts', featGifts ? 'true' : 'false');
-                if (featGifts) { giftFen = ''; renderGifts(); } else giftLayer.innerHTML = '';
-                if (!isPanelHidden) setStatus('🎁', featGifts ? `Подарки: ${giftCount}` : 'Подарки выкл', [], '#00ff88');
-            } else {
-                featOnly = !featOnly;
-                localStorage.setItem('chess_assist_feat_only', featOnly ? 'true' : 'false');
-                if (!isPanelHidden) setStatus('★', featOnly ? '«Единственный ход»: вкл' : '«Единственный ход» выкл', [], '#fbbf24');
-            }
-            markFeatureTabs();
-            return;
-        }
-
-        // F2/F3 заблокированы, если включено подтверждение нового раунда
-        if (featRoundAsk && (bound('color') || bound('flip'))) return;
-
-        // F2 - СМЕНА ЦВЕТА
-        if (bound('color')) {
-            e.preventDefault();
-            applyColorSwap();
-            return;
-        }
-
-        // F3 - ПЕРЕВОРОТ ДОСКИ ДЛЯ ОТРИСОВКИ
-        if (bound('flip')) {
-            e.preventDefault();
-            forceFlipped = !forceFlipped;
-            localStorage.setItem('chess_assist_flip', forceFlipped);
-            clearQualityBadge();
-
-            if (!isPanelHidden) setStatus('🔄', `Flip: ${forceFlipped ? 'ON' : 'OFF'}`, [], '#fbbf24');
-            // Перерисовываем текущую линию, если она есть
-            if (activeLine.length > 0) {
-                const isBrilliant = currentMode === 'k';
-                const staleFlip = leadsToStalemate(lineBaseFen, activeLine[0]);
-                refreshKingMark(lineBaseFen);
-                highlightMove(activeLine, isBrilliant, false, false, staleFlip);
-            }
-            pawnRadarFen = '';
-            renderPawnRadar();
-            threatRadarFen = ''; renderThreatRadar();
-            hangFen = ''; renderHang();
-            renderCoords();
-            if (featReply && replyLayer.dataset.uci) drawReply(replyLayer.dataset.uci, getFEN());
-            return;
-        }
-
-        if (isChoosingFuture) {
-            if (/^[0-9]$/.test(key)) {
-                const digit = parseInt(key);
-                if (digit >= 1 && digit <= 9) {
-                    futureMovesCount = digit;
-                    isChoosingFuture = false;
-                    startFutureCalculation();
-                }
+        // цифры выбирают глубину F1-прогноза — не являются биндами
+        if (isChoosingFuture && /^[0-9]$/.test(key)) {
+            const digit = parseInt(key);
+            if (digit >= 1 && digit <= 9) {
+                futureMovesCount = digit;
+                isChoosingFuture = false;
+                startFutureCalculation();
             } else if (key === '0' && futureMovesCount === 1) {
                 futureMovesCount = 10;
                 isChoosingFuture = false;
                 startFutureCalculation();
             }
-            return;
-        }
-
-        // ── ДОБАВЛЕНО v44.1: O — меню стиля/дебюта ──
-        if (bound('menu')) {
-            if (isTypingTarget(realT)) return;
-            if (menuPanel.contains(realT)) return;
-            if (isPanelHidden) togglePanel(); // O возвращает всё и открывает меню
-            toggleMenu();
-            return;
-        }
-
-        if (bound('best')) {
-            if (isTypingTarget(realT)) return;
-            if (featCombo) comboJ(); else doJ();
-            return;
-        }
-
-        if (bound('three')) {
-            if (isTypingTarget(realT)) return;
-            if (isCalculating || !isEngineReady || !engine) return;
-            removeHighlights(); activeLine = []; multipvMoves = []; currentFen = getFEN(); currentMode = 'k';
-            hideFutureRibbon(); hideBookLine(); futureSans = []; futureChain = null; clearReply(); clearFuturePlayback();
-            if (!currentFen) { if (!isPanelHidden) setStatus('⚠️', 'FEN unavailable', [], '#ff5555'); return; }
-            isCalculating = true;
-            if (!isPanelHidden) setStatus('⏳', `Searching 3 moves ahead...${tempoTag()}`, [], '#00e5ff');
-            if (useCache(currentFen)) { isCalculating = false; showBestMoveSoon(); return; }
-            startEngineSearch(currentFen, engineDepth, Math.max(3500, engineMoveTime));
-        }
-
-        if (bound('forecast')) {
             e.preventDefault();
-            if (futureActive || futurePlayMoves.length) { cancelWholeGame(); return; }   // повторный F1 — остановить
-            if (isCalculating || !isEngineReady || !engine) return;
-            startWholeGame();
             return;
         }
 
-        // управление покадровым прогнозом
-        if (futurePlayMoves.length && ['forecastPause', 'forecastBack', 'forecastNext'].some(bound)) {
-            e.preventDefault();
-            if (bound('forecastPause')) toggleFuturePlayback();
-            else stepFuturePlayback(bound('forecastNext') ? 1 : -1);
-            return;
-        }
+        const H = {
+            autoJ: function () {
+                featAutoJ = !featAutoJ;
+                localStorage.setItem('chess_assist_feat_autoj', featAutoJ ? 'true' : 'false');
+                autoJLastFen = '';
+                markFeatureTabs();
+                if (!isPanelHidden) setStatus('🤖', `${featAutoJ ? 'Авто-J вкл' : 'Авто-J выкл'} (${bindLabel('autoJ')})`, [], '#00ff88');
+            },
+            automove: function () {
+                featAutoMove = !featAutoMove;
+                localStorage.setItem('chess_assist_feat_automove', featAutoMove ? 'true' : 'false');
+                if (!featAutoMove) cancelAutoMove();
+                markFeatureTabs();
+                if (!isPanelHidden) setStatus('🤖', `${featAutoMove ? 'Авто-ход вкл' : 'Авто-ход выкл'} (${bindLabel('automove')})`, [], '#00d4ff');
+            },
+            hide: function () { togglePanel(); },
+            pawn: function () {
+                featPawnRadar = !featPawnRadar;
+                localStorage.setItem('chess_assist_feat_pawn', featPawnRadar ? 'true' : 'false');
+                markFeatureTabs();
+                if (featPawnRadar) {
+                    pawnRadarFen = '';
+                    renderPawnRadar();
+                    if (!isPanelHidden) setStatus('♟', `Радар пешек: ${pawnRadarCount} угроз`, [], '#fbbf24');
+                } else {
+                    pawnLayer.innerHTML = '';
+                    if (!isPanelHidden) setStatus('♟', 'Радар пешек выкл', [], '#94a3b8');
+                }
+            },
+            combo: function () { setCombo(!featCombo); },
+            threat: function () {
+                featThreatRadar = !featThreatRadar;
+                localStorage.setItem('chess_assist_feat_threat', featThreatRadar ? 'true' : 'false');
+                if (featThreatRadar) { threatRadarFen = ''; renderThreatRadar(); } else threatLayer.innerHTML = '';
+                if (!isPanelHidden) setStatus('🎯', featThreatRadar ? `Все угрозы: ${threatRadarCount} под боем` : 'Радар угроз выкл', [], '#fbbf24');
+            },
+            hang: function () {
+                featHang = !featHang;
+                localStorage.setItem('chess_assist_feat_hang', featHang ? 'true' : 'false');
+                if (featHang) { hangFen = ''; renderHang(); } else hangLayer.innerHTML = '';
+                if (!isPanelHidden) setStatus('⚠️', featHang ? `Висящие фигуры: ${hangCount}` : 'Детектор висящих выкл', [], '#e879f9');
+            },
+            reply: function () {
+                featReply = !featReply;
+                localStorage.setItem('chess_assist_feat_reply', featReply ? 'true' : 'false');
+                if (!featReply) clearReply();
+                if (!isPanelHidden) setStatus('↩', featReply ? 'Ответ соперника: вкл (после твоего хода)' : 'Ответ соперника выкл', [], '#ff7849');
+            },
+            gifts: function () {
+                featGifts = !featGifts;
+                localStorage.setItem('chess_assist_feat_gifts', featGifts ? 'true' : 'false');
+                if (featGifts) { giftFen = ''; renderGifts(); } else giftLayer.innerHTML = '';
+                if (!isPanelHidden) setStatus('🎁', featGifts ? `Подарки: ${giftCount}` : 'Подарки выкл', [], '#00ff88');
+            },
+            only: function () {
+                featOnly = !featOnly;
+                localStorage.setItem('chess_assist_feat_only', featOnly ? 'true' : 'false');
+                if (!isPanelHidden) setStatus('★', featOnly ? '«Единственный ход»: вкл' : '«Единственный ход» выкл', [], '#fbbf24');
+            },
+            color: function () { applyColorSwap(); },
+            flip: function () {
+                forceFlipped = !forceFlipped;
+                localStorage.setItem('chess_assist_flip', forceFlipped);
+                clearQualityBadge();
+                if (!isPanelHidden) setStatus('🔄', `Flip: ${forceFlipped ? 'ON' : 'OFF'}`, [], '#fbbf24');
+                if (activeLine.length > 0) {
+                    const isBrilliant = currentMode === 'k';
+                    const staleFlip = leadsToStalemate(lineBaseFen, activeLine[0]);
+                    refreshKingMark(lineBaseFen);
+                    highlightMove(activeLine, isBrilliant, false, false, staleFlip);
+                }
+                pawnRadarFen = ''; renderPawnRadar();
+                threatRadarFen = ''; renderThreatRadar();
+                hangFen = ''; renderHang();
+                renderCoords();
+                if (featReply && replyLayer.dataset.uci) drawReply(replyLayer.dataset.uci, getFEN());
+            },
+            menu: function () {
+                if (menuPanel.contains(realT)) return;
+                if (isPanelHidden) togglePanel();
+                toggleMenu();
+            },
+            best: function () { if (featCombo) comboJ(); else doJ(); },
+            three: function () {
+                if (isCalculating || !isEngineReady || !engine) return;
+                removeHighlights(); activeLine = []; multipvMoves = []; currentFen = getFEN(); currentMode = 'k';
+                hideFutureRibbon(); hideBookLine(); futureSans = []; futureChain = null; clearReply(); clearFuturePlayback();
+                if (!currentFen) { if (!isPanelHidden) setStatus('⚠️', 'FEN unavailable', [], '#ff5555'); return; }
+                isCalculating = true;
+                if (!isPanelHidden) setStatus('⏳', `Searching 3 moves ahead...${tempoTag()}`, [], '#00e5ff');
+                if (useCache(currentFen)) { isCalculating = false; showBestMoveSoon(); return; }
+                startEngineSearch(currentFen, engineDepth, Math.max(3500, engineMoveTime));
+            },
+            forecast: function () {
+                if (futureActive || futurePlayMoves.length) { cancelWholeGame(); return; }
+                if (isCalculating || !isEngineReady || !engine) return;
+                startWholeGame();
+            },
+            forecastPause: function () { if (futurePlayMoves.length) toggleFuturePlayback(); },
+            forecastBack: function () { if (futurePlayMoves.length) stepFuturePlayback(-1); },
+            forecastNext: function () { if (futurePlayMoves.length) stepFuturePlayback(1); },
+            forecastStop: function () { if (futureActive || futurePlayMoves.length) cancelWholeGame(); },
+            reset: function () {
+                cancelWholeGame();
+                removeHighlights(); activeLine = []; isChoosingFuture = false;
+                hideFutureRibbon(); hideBookLine(); futureSans = []; futureChain = null; clearReply(); clearFuturePlayback();
+                clearQualityBadge(); baselineEval = null; lastBoardFen = ''; suggestBadge = null; nextCheckSqs = [];
+                queuedMoveCheck = null; autoJLastFen = '';
+                evalHistory = [];
+                positionSeen.clear(); moveLog = []; lastFenKeySeen = ''; lastRepeatKey = '';
+                qualityStats = { me: emptyQualityStats(), opp: emptyQualityStats() };
+                alertBanner.classList.remove('show');
+                lastMateFen = ''; confettiParts = [];
+                engineCache.clear(); cacheHits = 0;
+                pawnRadarFen = ''; threatRadarFen = ''; hangFen = '';
+                moodChip.classList.remove('visible');
+                mateCounter.classList.remove('visible');
+                chatBubble.classList.remove('show');
+                fxFlash.classList.remove('show');
+                renderInsight();
+                renderMood();
+                manualColor = null;
+                localStorage.removeItem('chess_assist_color');
+                myColor = detectMyColor();
+                if (!isPanelHidden) setStatus('♟️', 'Cleared (Auto Color)', [], '#00ff88');
+            }
+        };
 
-        if (bound('forecastStop')) {
-            if (futureActive || futurePlayMoves.length) cancelWholeGame();
-            return;
+        // одна клавиша может запускать несколько команд — выполняем все совпадения
+        const hits = BIND_ACTIONS.filter(a => bound(a.id) && bindAllowed(a.id));
+        let did = false;
+        for (const a of hits) {
+            if (featRoundAsk && (a.id === 'color' || a.id === 'flip')) continue;
+            const fn = H[a.id];
+            if (!fn) continue;
+            try {
+                fn();
+                did = true;
+            } catch (err) { console.warn('[CA bind]', a.id, err); }
         }
-
-        // L - СБРОС ЦВЕТА И ОЧИСТКА
-        if (bound('reset')) {
-            if (isTypingTarget(realT)) return;
-            cancelWholeGame();
-            removeHighlights(); activeLine = []; isChoosingFuture = false;
-            hideFutureRibbon(); hideBookLine(); futureSans = []; futureChain = null; clearReply(); clearFuturePlayback();
-            clearQualityBadge(); baselineEval = null; lastBoardFen = ''; suggestBadge = null; nextCheckSqs = [];
-            queuedMoveCheck = null; autoJLastFen = '';
-            evalHistory = [];
-            positionSeen.clear(); moveLog = []; lastFenKeySeen = ''; lastRepeatKey = '';
-            qualityStats = { me: emptyQualityStats(), opp: emptyQualityStats() };
-            alertBanner.classList.remove('show');
-            lastMateFen = ''; confettiParts = [];
-            engineCache.clear(); cacheHits = 0;
-            pawnRadarFen = ''; threatRadarFen = ''; hangFen = '';
-            moodChip.classList.remove('visible');
-            mateCounter.classList.remove('visible');
-            chatBubble.classList.remove('show');
-            fxFlash.classList.remove('show');
-            renderInsight();
-            renderMood();
-            manualColor = null;
-            localStorage.removeItem('chess_assist_color');
-            myColor = detectMyColor();
-            if (!isPanelHidden) setStatus('♟️', 'Cleared (Auto Color)', [], '#00ff88');
+        if (hits.length) {
+            ['threat','hang','reply','gifts','only'].forEach(function (id) {
+                if (hits.some(a => a.id === id)) markFeatureTabs();
+            });
         }
+        if (did) e.preventDefault();
     });
 
     function startFutureCalculation() {
