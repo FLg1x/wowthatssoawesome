@@ -428,6 +428,14 @@
     let activeGamePresetId = localStorage.getItem('chess_assist_active_game_preset') || '';
     let activeMenuPresetId = localStorage.getItem('chess_assist_active_menu_preset') || '';
     let currentKeyTokens = null;
+    let presetUiUntil = 0;
+    function markPresetUi() { presetUiUntil = Date.now() + 900; }
+    function inPresetUi(t) {
+        const sels = ['#ca-game-presets', '#ca-menu-presets', '#ca-game-preset-add',
+            '#ca-menu-preset-add', '#ca-presets-json', '#ca-preset-toggle-menu',
+            '#ca-preset-hide-all', '#ca-preset-auto-j', '#ca-preset-auto-move'];
+        return sels.some(s => { const el = menuPanel.querySelector(s); return !!el && el.contains(t); });
+    }
 
     const UI_CUSTOM_KEY = 'chess_assist_ui_custom_v1';
     const DEFAULT_UI = {
@@ -3561,14 +3569,17 @@
         if (pmHide) pmHide.textContent = hideLabel;
     }
     menuPanel.querySelector('#ca-preset-toggle-menu').addEventListener('click', () => {
+        markPresetUi();
         if (presetModal.classList.contains('visible')) closePresetEditor();
         openMenu();
     });
     menuPanel.querySelector('#ca-preset-hide-all').addEventListener('click', () => {
+        markPresetUi();
         if (presetModal.classList.contains('visible')) closePresetEditor();
         togglePanel();
     });
     menuPanel.querySelector('#ca-preset-auto-j').addEventListener('click', () => {
+        markPresetUi();
         featAutoJ = !featAutoJ;
         localStorage.setItem('chess_assist_feat_autoj', featAutoJ ? 'true' : 'false');
         autoJLastFen = '';
@@ -3577,6 +3588,7 @@
         if (!isPanelHidden) setStatus('🤖', featAutoJ ? 'Авто-J вкл' : 'Авто-J выкл', [], '#00ff88');
     });
     menuPanel.querySelector('#ca-preset-auto-move').addEventListener('click', () => {
+        markPresetUi();
         featAutoMove = !featAutoMove;
         localStorage.setItem('chess_assist_feat_automove', featAutoMove ? 'true' : 'false');
         if (!featAutoMove) cancelAutoMove();
@@ -3720,6 +3732,7 @@
             `</div>`;
     }
     function openPresetEditor(kind, id, isNew) {
+        markPresetUi();
         const p = isNew ? null : findPreset(kind, id);
         if (!isNew && !p) return;
         const data = isNew
@@ -3747,6 +3760,7 @@
         presetModal.classList.add('visible');
     }
     function closePresetEditor() {
+        markPresetUi();
         presetModal.classList.remove('visible');
         pmContext = null;
     }
@@ -3852,6 +3866,7 @@
         const list = menuPanel.querySelector(selector);
         if (!list) return;
         list.addEventListener('click', (e) => {
+            markPresetUi();
             const icon = e.target.closest('.ps-icon');
             const item = e.target.closest('.ps-item');
             if (!item) return;
@@ -3883,6 +3898,7 @@
     menuPanel.querySelector('#ca-game-preset-add').addEventListener('click', () => openPresetEditor('game', '', true));
     menuPanel.querySelector('#ca-menu-preset-add').addEventListener('click', () => openPresetEditor('menu', '', true));
     menuPanel.querySelector('#ca-presets-json').addEventListener('click', () => {
+        markPresetUi();
         const payload = JSON.stringify({
             game: userGamePresets, menu: userMenuPresets,
             gameOverrides, menuOverrides, binds: activeBinds, ui: uiCustom
@@ -6810,12 +6826,10 @@
         currentKeyTokens = keyTokens(e);
         const realT = realTarget(e);
         if (isTypingTarget(realT)) return;
-        if (presetModal && presetModal.contains(realT)) {
-            if (e.key === 'Escape') { closePresetEditor(); return; }
-            let didModal = false;
-            if (bound('menu')) { closePresetEditor(); openMenu(); didModal = true; }
-            else if (bound('hide')) { closePresetEditor(); togglePanel(); didModal = true; }
-            if (didModal) e.preventDefault();
+        const modalOpen = !!(presetModal && presetModal.classList.contains('visible'));
+        const presetFocus = !!realT && inPresetUi(realT);
+        if (modalOpen || presetFocus || Date.now() < presetUiUntil) {
+            if (modalOpen && e.key === 'Escape') { closePresetEditor(); e.preventDefault(); }
             return;
         }
 
