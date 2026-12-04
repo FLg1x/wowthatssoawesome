@@ -565,7 +565,10 @@
     s += f.shield * 2;
     s -= hangingPenalty(after, us, m.move.slice(2, 4));
     s += planBonus(game, after, us, enemy, m.move, isMateLine);
-    s -= 0.7 * Math.max(0, topScore - m.score);
+    const temp = typeof ctx.temperature === 'number' ? ctx.temperature : 0;
+    const aggro = typeof ctx.aggression === 'number' ? ctx.aggression : 0;
+    s -= 0.7 * (1 - 0.7 * temp) * Math.max(0, topScore - m.score);
+    if (sacLoss >= 200 && aggro > 0) s += aggro * sacLoss * 0.12;
 
     if (immediateMate) s += 9000;
     else if (mateLine) s += 7000 - 140 * mateLine.mateIn;
@@ -583,11 +586,13 @@
     }
 
     const brilliant = !queenGrab &&
-      ((sacLoss >= 200 &&
-        (immediateMate || !!mateLine || forceRecap || f.check ||
-          (chainLive && (f.expo >= 2 || f.escapeAfter <= 2)) || topSac ||
-          (m.score >= topScore - 120 && (f.expo >= 3 || f.escapeAfter === 0)))) ||
-       checkSac);
+      (checkSac ||
+        (sacLoss >= 200 &&
+          (immediateMate || !!mateLine || forceRecap || f.check ||
+            (chainLive && (f.expo >= 2 || f.escapeAfter <= 2)) || topSac ||
+            (m.score >= topScore - (120 + 200 * temp + 200 * aggro) &&
+              (f.expo >= 3 || f.escapeAfter === 0)))) ||
+        (aggro >= 0.5 && sacLoss >= 200 && m.score >= topScore - (ctx.sacBudget || 180)));
 
     return {
       m: m,
@@ -723,7 +728,10 @@
 
       // страховка от блаундера: если стиль выбрал ход заметно хуже движка
       // и это не мат и не жертва — отдаём лучший БЕЗОПАСНЫЙ ход движка
-      if (!best.immediateMate && !best.mateLine && best.m.score < topScore - 140) {
+      const styleSacOK = best.topSac || best.checkSac || best.forceRecap ||
+        ((ctx.aggression || 0) >= 0.5 && best.sacLoss >= 200 &&
+          best.m.score >= topScore - (ctx.sacBudget || 180));
+      if (!best.immediateMate && !best.mateLine && !styleSacOK && best.m.score < topScore - 140) {
         const safe = candidates
           .filter(function (c) {
             if (c.score < topScore - 30) return false;
