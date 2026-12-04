@@ -179,6 +179,15 @@
     } catch (e) { return null; }
   }
 
+  // если ход возвращает в уже виденную позицию — ищем второй по крутости ход
+  function wouldRepeat(before, uci, counts) {
+    if (!counts || !uci || !Object.keys(counts).length) return false;
+    const after = applyUci(before, uci);
+    if (!after) return false;
+    const key = after.fen().split(' ').slice(0, 3).join(' ');
+    return (counts[key] || 0) > 0;
+  }
+
   function promote(g, from, to) {
     const p = g.get(from);
     if (p && p.type === 'p' && (to[1] === '8' || to[1] === '1')) return 'q';
@@ -543,10 +552,11 @@
     const queenGrab = queenGrabRefutes(before, after, m.move, us);
     const forceRecap = sacLoss >= 200 && !queenGrab &&
       forcedRecapture(before, m.move, us);
-    const chainLive = (game.sacChain || 0) >= 1 && m.score >= topScore - 250;
-    const topSac = !queenGrab && m.score >= topScore - 30 && sacLoss >= 200 &&
-      f.expo >= 1 && f.escapeAfter <= 4;
-    const checkSac = !queenGrab && f.check && sacLoss >= 120;
+    const chainLive = (game.sacChain || 0) >= 2 && m.score >= topScore - 180;
+    const topSac = !queenGrab && m.score >= topScore - 20 && sacLoss >= 200 &&
+      f.expo >= 1 && f.escapeAfter <= 3;
+    const checkSac = !queenGrab && f.check && sacLoss >= 120 && f.escapeAfter <= 2;
+    const sacPressure = f.check || f.expo >= 2 || f.escapeAfter <= 2;
 
     let mateLine = null;
     if (!immediateMate) {
@@ -568,31 +578,37 @@
     const temp = typeof ctx.temperature === 'number' ? ctx.temperature : 0;
     const aggro = typeof ctx.aggression === 'number' ? ctx.aggression : 0;
     s -= 0.7 * (1 - 0.7 * temp) * Math.max(0, topScore - m.score);
-    if (sacLoss >= 200 && aggro > 0) s += aggro * sacLoss * 0.12;
+    if (sacLoss >= 200 && aggro > 0) s += aggro * Math.min(sacLoss, 400) * 0.06;
 
     if (immediateMate) s += 9000;
     else if (mateLine) s += 7000 - 140 * mateLine.mateIn;
 
     if (queenGrab) s -= 420; // пешка «атакует ферзя», но наш ферзь гибнет — бландер
-    if (forceRecap) s += 320; // жертва с вынужденным ответом — чистая идея
-    if (chainLive && sacLoss >= 200) s += 150; // держим цепочку жертв
-    if (topSac) s += 180; // жертва, которую движок всё равно ставит первым
-    if (checkSac) s += 120; // шах-жертва: завлекаем короля
+    if (forceRecap) s += 180; // жертва с вынужденным ответом — чистая идея
+    if (chainLive && sacLoss >= 200) s += 60; // держим цепочку жертв, но не бесконечно
+    if (topSac) s += 90; // жертва, которую движок всё равно ставит первым
+    if (checkSac) s += 70; // шах-жертва: завлекаем короля
+    // третья жертва подряд — только за мат, форсаж или топ-ход
+    if ((game.sacChain || 0) >= 2 && sacLoss >= 200 &&
+        !immediateMate && !mateLine && !forceRecap && !topSac) {
+      s -= 380;
+    }
     if (sacLoss >= 200 && !queenGrab) {
       // жертва оправдана только матом или сильной атакой при живой оценке
       if (immediateMate || mateLine) s += 600;
       else if (f.expo >= 3 && m.score >= topScore - 140) s += 120;
-      else s -= Math.min(600, sacLoss * 0.35);
+      else s -= Math.min(900, sacLoss * 0.5);
     }
 
     const brilliant = !queenGrab &&
       (checkSac ||
         (sacLoss >= 200 &&
-          (immediateMate || !!mateLine || forceRecap || f.check ||
+          (immediateMate || !!mateLine || forceRecap ||
             (chainLive && (f.expo >= 2 || f.escapeAfter <= 2)) || topSac ||
             (m.score >= topScore - (120 + 200 * temp + 200 * aggro) &&
               (f.expo >= 3 || f.escapeAfter === 0)))) ||
-        (aggro >= 0.5 && sacLoss >= 200 && m.score >= topScore - (ctx.sacBudget || 180)));
+        (aggro >= 0.5 && sacLoss >= 200 && sacPressure &&
+          m.score >= topScore - (ctx.sacBudget || 180)));
 
     return {
       m: m,
@@ -607,6 +623,7 @@
       forceRecap: forceRecap,
       topSac: topSac,
       checkSac: checkSac,
+      sacPressure: sacPressure,
       sacLoss: sacLoss,
       escapeAfter: f.escapeAfter,
       target: kingSq(after, enemy),
@@ -640,7 +657,8 @@
       if (game.lastPick && ctx.fen === game.lastPick.fen &&
           game.lastPick.fenAfter && game.lastPick.move) {
         const legal = applyUci(before, game.lastPick.move);
-        if (legal) {
+        // план нельзя переигрывать, если он ведёт в уже пройденную позицию
+        if (legal && !wouldRepeat(before, game.lastPick.move, ctx.repeatCounts)) {
           return {
             move: game.lastPick.move,
             pv: game.lastPick.move,
@@ -712,8 +730,20 @@
         }
       }
 
+      const noRepeat = function (m) {
+        return !wouldRepeat(before, m.move, ctx.repeatCounts);
+      };
+      let usable = candidates.filter(noRepeat);
+      if (!usable.length && ctx.repeatCounts) {
+        // все ходы из MultiPV повторяют позицию — добираем свежие ходы ниже отсечки
+        usable = ctx.moves.filter(function (m) {
+          return m && m.move && !seen[m.move] && noRepeat(m) &&
+            typeof m.score === 'number' && m.score > -90000;
+        });
+      }
+      if (!usable.length) usable = candidates;
       let best = null;
-      for (const m of candidates) {
+      for (const m of usable) {
         if (Date.now() > deadline && best) break;
         let sc = null;
         try {
@@ -733,10 +763,10 @@
       // страховка от блаундера: если стиль выбрал ход заметно хуже движка
       // и это не мат и не жертва — отдаём лучший ход движка
       const styleSacOK = best.topSac || best.checkSac || best.forceRecap ||
-        ((ctx.aggression || 0) >= 0.5 && best.sacLoss >= 200 &&
+        ((ctx.aggression || 0) >= 0.5 && best.sacLoss >= 200 && best.sacPressure &&
           best.m.score >= topScore - (ctx.sacBudget || 180));
       if (!best.immediateMate && !best.mateLine && !styleSacOK && best.m.score < topScore - 140) {
-        const safe = candidates
+        const safe = usable
           .filter(function (c) {
             if (c.score < topScore - 30) return false;
             const a2 = applyUci(before, c.move);
