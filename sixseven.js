@@ -13,17 +13,17 @@
 // @grant        GM_xmlhttpRequest
 // @connect      raw.githubusercontent.com
 // @connect      *
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/_common.js?v=2
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/balanced.js?v=2
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/defensive.js?v=2
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/aggressive.js?v=2
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/gambit.js?v=2
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/positional.js?v=2
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/sharp.js?v=2
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/solid.js?v=2
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/human.js?v=2
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/hunter.js?v=2
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/brilliant.js?v=2
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/_common.js
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/balanced.js
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/defensive.js
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/aggressive.js
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/gambit.js
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/positional.js
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/sharp.js
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/solid.js
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/human.js
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/hunter.js
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/brilliant.js
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -50,6 +50,33 @@
     let engineInitTimer = null;
     let engineGlueIndex = 0;
     const CHESS_JS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js';
+    const STYLE_BASE = 'https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/main/styles/ok/';
+    const STYLE_FILES = ['_common', 'balanced', 'defensive', 'aggressive', 'gambit', 'positional',
+        'sharp', 'solid', 'human', 'hunter', 'brilliant'];
+    let stylesBooted = false;
+    function bootFreshStyles(done) {
+        if (stylesBooted) { done(); return; }
+        stylesBooted = true;
+        let finished = false;
+        const finish = function () { if (!finished) { finished = true; done(); } };
+        setTimeout(finish, 6000);
+        if (typeof GM_xmlhttpRequest !== 'function') { finish(); return; }
+        let left = STYLE_FILES.length;
+        STYLE_FILES.forEach(function (name) {
+            GM_xmlhttpRequest({
+                method: 'GET',
+                url: STYLE_BASE + name + '.js?cb=' + Date.now() + '_' + Math.random().toString(36).slice(2),
+                onload: function (r) {
+                    if (r && (r.status === 200 || !r.status) && r.responseText) {
+                        try { window.eval(r.responseText); } catch (e) { console.warn('[CA style]', name, e); }
+                    }
+                    if (--left === 0) finish();
+                },
+                onerror: function () { if (--left === 0) finish(); },
+                ontimeout: function () { if (--left === 0) finish(); }
+            });
+        });
+    }
 
     const script = document.createElement('script');
     script.src = CHESS_JS_CDN;
@@ -7430,5 +7457,9 @@
         if (mp) applyMenuPreset(mp, false);
     }
     caAutoDebug('loaded', { featAutoMove: featAutoMove, tempoMode: tempoMode, engineStyle: engineStyle, randomStyle: randomStyle });
-    initEngine();
+    // стили с GitHub всегда свежие: догружаем с cache-buster'ом перед стартом движка
+    bootFreshStyles(function () {
+        applyEngineStyle();
+        initEngine();
+    });
 })();
