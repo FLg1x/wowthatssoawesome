@@ -687,8 +687,9 @@
         return U && U.matePick ? U.result({ m: U.matePick(ctx.moves) }, 'мат') : null;
       }
 
-      const deadline = Date.now() + TIME_BUDGET;
-      const searcher = new Searcher(deadline, NODE_CAP);
+      const council = !!ctx.council;
+      const deadline = Date.now() + (council ? 110 : TIME_BUDGET);
+      const searcher = new Searcher(deadline, council ? 12000 : NODE_CAP);
 
       // 2) добавляем запланированный ход, даже если его нет в MultiPV
       const candidates = [];
