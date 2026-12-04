@@ -385,6 +385,7 @@
 
     const BIND_ACTIONS = [
         { id: 'autoJ',          label: 'авто-J',          def: ']',    core: false },
+        { id: 'automove',       label: 'авто-ход',        def: 'm',    core: false },
         { id: 'hide',           label: 'скрыть всё',      def: '[',    core: true },
         { id: 'pawn',           label: 'радар пешек',     def: 'p',    core: false },
         { id: 'combo',          label: 'комбо',           def: 'c',    core: false },
@@ -2900,6 +2901,8 @@
             <div class="preset-quick">
                 <div class="tab" id="ca-preset-toggle-menu">O — меню</div>
                 <div class="tab" id="ca-preset-hide-all">[ — скрыть всё</div>
+                <div class="tab" id="ca-preset-auto-j">] — авто-J</div>
+                <div class="tab" id="ca-preset-auto-move">M — авто-ход</div>
             </div>
         </div>
         <div class="menu-row">
@@ -3538,10 +3541,16 @@
     function refreshPresetQuick() {
         const menuLabel = `Меню · ${bindLabel('menu')}`;
         const hideLabel = `Скрыть всё · ${bindLabel('hide')}`;
+        const autoJLabel = `Авто-J · ${bindLabel('autoJ')}`;
+        const autoMoveLabel = `Авто-ход · ${bindLabel('automove')}`;
         const menuBtn = menuPanel.querySelector('#ca-preset-toggle-menu');
         const hideBtn = menuPanel.querySelector('#ca-preset-hide-all');
+        const ajBtn = menuPanel.querySelector('#ca-preset-auto-j');
+        const amBtn = menuPanel.querySelector('#ca-preset-auto-move');
         if (menuBtn) menuBtn.textContent = menuLabel;
         if (hideBtn) hideBtn.textContent = hideLabel;
+        if (ajBtn) ajBtn.textContent = autoJLabel;
+        if (amBtn) amBtn.textContent = autoMoveLabel;
         const pmMenu = presetModal.querySelector('#ca-pm-menu');
         const pmHide = presetModal.querySelector('#ca-pm-hide');
         if (pmMenu) pmMenu.textContent = menuLabel;
@@ -3554,6 +3563,22 @@
     menuPanel.querySelector('#ca-preset-hide-all').addEventListener('click', () => {
         if (presetModal.classList.contains('visible')) closePresetEditor();
         togglePanel();
+    });
+    menuPanel.querySelector('#ca-preset-auto-j').addEventListener('click', () => {
+        featAutoJ = !featAutoJ;
+        localStorage.setItem('chess_assist_feat_autoj', featAutoJ ? 'true' : 'false');
+        autoJLastFen = '';
+        markFeatureTabs();
+        refreshPresetQuick();
+        if (!isPanelHidden) setStatus('🤖', featAutoJ ? 'Авто-J вкл' : 'Авто-J выкл', [], '#00ff88');
+    });
+    menuPanel.querySelector('#ca-preset-auto-move').addEventListener('click', () => {
+        featAutoMove = !featAutoMove;
+        localStorage.setItem('chess_assist_feat_automove', featAutoMove ? 'true' : 'false');
+        if (!featAutoMove) cancelAutoMove();
+        markFeatureTabs();
+        refreshPresetQuick();
+        if (!isPanelHidden) setStatus('🤖', featAutoMove ? 'Авто-ход вкл' : 'Авто-ход выкл', [], '#00d4ff');
     });
     refreshPresetQuick();
     renderMenuHint();
@@ -6805,6 +6830,16 @@
             autoJLastFen = '';
             markFeatureTabs();
             if (!isPanelHidden) setStatus('🤖', `${featAutoJ ? 'Авто-J вкл' : 'Авто-J выкл'} (${canonBind(activeBinds.autoJ) || '—'})`, [], '#00ff88');
+            return;
+        }
+
+        if (bound('automove')) {
+            if (isTypingTarget(realT)) return;
+            featAutoMove = !featAutoMove;
+            localStorage.setItem('chess_assist_feat_automove', featAutoMove ? 'true' : 'false');
+            if (!featAutoMove) cancelAutoMove();
+            markFeatureTabs();
+            if (!isPanelHidden) setStatus('🤖', `${featAutoMove ? 'Авто-ход вкл' : 'Авто-ход выкл'} (${canonBind(activeBinds.automove) || '—'})`, [], '#00d4ff');
             return;
         }
 
