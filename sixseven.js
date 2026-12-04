@@ -1,8 +1,10 @@
 // ==UserScript==
-// @name         The Swaggiest Chess Helper V.68.0 — Hunter & Rumble Edition
-// @name:ru      Самый сваговый шахматный помощник V.68.0 — Охотник и Борьба
+// @name         The Swaggiest Chess Helper V.69.0 — Presets & Brilliancy Edition
+// @name:ru      Самый сваговый шахматный помощник V.69.0 — Пресеты и Бриллианты
 // @namespace    http://tampermonkey.net/
-// @version      68.0
+// @version      69.0
+// @updateURL    https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/main/sixseven.js
+// @downloadURL  https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/main/sixseven.js
 // @description  Stockfish WASM Assist: F2 color, F3 flip, Hunter style and multi-engine rumble voting.
 // @description:ru Помощник для Chess.com: F2 цвет, F3 переворот, стиль «Охотник» и голосование нескольких Stockfish.
 // @author       urs_ditch (patched by LO & ENI)
@@ -11,17 +13,17 @@
 // @grant        GM_xmlhttpRequest
 // @connect      raw.githubusercontent.com
 // @connect      *
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/_common.js?v=1
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/balanced.js?v=1
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/defensive.js?v=1
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/aggressive.js?v=1
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/gambit.js?v=1
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/positional.js?v=1
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/sharp.js?v=1
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/solid.js?v=1
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/human.js?v=1
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/hunter.js?v=1
-// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/brilliant.js?v=1
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/_common.js?v=2
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/balanced.js?v=2
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/defensive.js?v=2
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/aggressive.js?v=2
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/gambit.js?v=2
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/positional.js?v=2
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/sharp.js?v=2
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/solid.js?v=2
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/human.js?v=2
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/hunter.js?v=2
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/brilliant.js?v=2
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -114,6 +116,7 @@
     let featRoundAsk = localStorage.getItem('chess_assist_feat_roundask') === 'true';
     let featAutoMove = localStorage.getItem('chess_assist_feat_automove') === 'true';
     let featHiddenRun = localStorage.getItem('chess_assist_feat_hiddenrun') !== 'false';
+    let featMateHunt = localStorage.getItem('chess_assist_feat_matehunt') === 'true';
     let autoMoveMode = localStorage.getItem('chess_assist_automove_mode');
     if (autoMoveMode !== 'pre' && autoMoveMode !== 'normal' && autoMoveMode !== 'analysis') autoMoveMode = 'normal';
     let premoveQueue = [];
@@ -179,6 +182,8 @@
     let lastBoardFen = '';
     let queuedMoveCheck = null;   // ход, пришедший во время поиска движка — оценим после
     let suggestBadge = null;      // метка на подсказанном ходе (внутри highlightLayer)
+    let tacticNote = '';          // пояснение материал-ориентированного выбора хода
+    let checkerNote = '';         // диагноз чекера материала (SaaS-стиль)
     let nextCheckSqs = [];        // куда будет шах после подсказанного хода
     let qualityTimer = null;
     let searchWatchdog = null;
@@ -348,7 +353,7 @@
         'confetti', 'mood', 'chat', 'shake', 'pawn', 'threat', 'hang', 'reply', 'only',
         'autoj', 'cache', 'gifts', 'bookline', 'bookall', 'repeat', 'clock', 'material',
         'random', 'coords', 'pawnstruct', 'fastrating', 'movelog', 'rumble', 'roundask',
-        'automove', 'keysonly', 'hiddenrun'
+        'automove', 'keysonly', 'hiddenrun', 'matehunt'
     ];
 
     const BIND_ACTIONS = [
@@ -1826,6 +1831,58 @@
         return !!map[move.slice(2, 4)];
     }
 
+    const PIECE_VALUE = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 0 };
+    function materialBalance(fen) {
+        const map = parseFenToBoard(fen || '');
+        let balance = 0;
+        for (const sq in map) {
+            const p = map[sq];
+            if (!p) continue;
+            const v = PIECE_VALUE[p.toLowerCase()] || 0;
+            balance += (p === p.toUpperCase()) ? v : -v;
+        }
+        return balance; // >0 — у белых перевес, <0 — у чёрных
+    }
+    // чекер материала: считает фигуры обеих сторон и определяет, хватает ли материала на мат
+    function sideMaterialReport(fen, color) {
+        const map = parseFenToBoard(fen || '');
+        const white = color === 'w';
+        const c = { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 };
+        for (const sq in map) {
+            const p = map[sq];
+            if (!p) continue;
+            if ((p === p.toUpperCase()) !== white) continue;
+            const k = p.toLowerCase();
+            if (k in c) c[k]++;
+        }
+        const value = c.p * 100 + c.n * 320 + c.b * 330 + c.r * 500 + c.q * 900;
+        const minors = c.n + c.b;
+        const nonKing = c.p + minors + c.r + c.q;
+        // классическая недостаточность: один конь/слон или только король
+        const insufficient = nonKing === 0 || (nonKing === 1 && minors === 1 && c.p === 0);
+        // K+Q / K+R против голого короля или одной лёгкой фигуры — уже матовая сеть
+        const simpleMate = (c.q > 0 || c.r > 0) && c.p === 0 && minors <= 1;
+        return { counts: c, value, insufficient, simpleMate };
+    }
+    function materialReport(fen) {
+        const w = sideMaterialReport(fen, 'w');
+        const b = sideMaterialReport(fen, 'b');
+        return { w, b, balance: w.value - b.value };
+    }
+    function capturedValue(fen, uci) {
+        const map = parseFenToBoard(fen || '');
+        const p = map[(uci || '').slice(2, 4)];
+        return p ? (PIECE_VALUE[p.toLowerCase()] || 0) : 0;
+    }
+    function moveGivesCheck(fen, uci) {
+        if (!fen || !uci || typeof Chess === 'undefined') return false;
+        try {
+            const g = new Chess(fen);
+            const m = g.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || undefined });
+            return !!m && g.in_check();
+        } catch (e) { return false; }
+    }
+
     // ход приводит ровно к пату (не мату): у соперника нет ходов и нет шаха
     function leadsToStalemate(fen, uci) {
         if (!fen || !uci || typeof Chess === 'undefined') return false;
@@ -2780,7 +2837,7 @@
     const menuPanel = document.createElement('div');
     menuPanel.className = 'menu-panel';
     menuPanel.innerHTML = `
-        <div class="menu-title">♟ Chess Assist · v68.0</div>
+        <div class="menu-title">♟ Chess Assist · v69.0</div>
         <div class="menu-row">
             <label>Стиль движка</label>
             <div class="tabs" id="ca-style-tabs">
@@ -2937,6 +2994,7 @@
                 <div class="tab" data-v="roundask">🔁 подтверждать новый раунд</div>
                 <div class="tab" data-v="automove">🤖 авто-ход (играть за меня)</div>
                 <div class="tab" data-v="hiddenrun">🙈 авто-J / авто-ход при скрытом меню</div>
+                <div class="tab" data-v="matehunt">♜ глубокий поиск мата</div>
             </div>
         </div>
         <div class="menu-row">
@@ -3194,7 +3252,7 @@
             mk('game_brilliant', '💎 бриллиааант', {
                 engineStyle: 'brilliant', tempoMode: 'normal', delayA: 0.5, delayB: 1.1,
                 randomStyle: 'plain', randomWindow: 12, humanWeight: 40, humanJitter: 20,
-                flags: mkFlags({ random: false, only: true, cache: true, bookline: true, fastrating: true })
+                flags: mkFlags({ random: false, only: true, cache: true, bookline: true, fastrating: true, matehunt: true })
             }),
             mk('game_bullet', '🔥 пуля', {
                 engineStyle: 'aggressive', tempoMode: 'bullet', delayA: 0.05, delayB: 0.1,
@@ -3204,7 +3262,7 @@
             mk('game_analyst', '🔬 аналитик', {
                 engineStyle: 'positional', tempoMode: 'slow', time: 2500, depth: 120,
                 delayA: 0.8, delayB: 1.6, randomStyle: 'plain', randomWindow: 10,
-                flags: mkFlags({ autoj: true, rating: true, graph: true, cache: true, bookline: true, fastrating: false, sound: false, confetti: false })
+                flags: mkFlags({ autoj: true, rating: true, graph: true, cache: true, bookline: true, fastrating: false, sound: false, confetti: false, matehunt: true })
             }),
             mk('game_gambit', '🎲 гамбит', {
                 engineStyle: 'gambit', tempoMode: 'normal', delayA: 0.4, delayB: 0.9,
@@ -3214,7 +3272,7 @@
             mk('game_fortress', '🛡 крепость', {
                 engineStyle: 'solid', tempoMode: 'normal', delayA: 0.6, delayB: 1.2,
                 randomStyle: 'plain', randomWindow: 8, humanWeight: 20, humanJitter: 10,
-                flags: mkFlags({ random: false, autoj: false, automove: false, only: true, rating: true, graph: true, cache: true })
+                flags: mkFlags({ random: false, autoj: false, automove: false, only: true, rating: true, graph: true, cache: true, matehunt: true })
             })
         ];
     }
@@ -3920,7 +3978,7 @@
                     repeat: featRepeat, clock: featMoveClock, material: featMaterial, random: featRandom,
                     coords: featCoords, pawnstruct: featPawnStruct, fastrating: featFastRating, movelog: featMoveLog,
                     rumble: featRumble, roundask: featRoundAsk, keysonly: featKeysOnly,
-                    automove: featAutoMove, hiddenrun: featHiddenRun
+                    automove: featAutoMove, hiddenrun: featHiddenRun, matehunt: featMateHunt
                 };
                 const on = !!featMap[v];
                 t.classList.toggle('active', on);
@@ -4061,6 +4119,10 @@
             localStorage.setItem('chess_assist_feat_automove', featAutoMove ? 'true' : 'false');
             if (!featAutoMove) cancelAutoMove();
             if (!isPanelHidden) setStatus('🤖', featAutoMove ? 'Авто-ход: вкл (будет жать клетки)' : 'Авто-ход: выкл', [], '#00d4ff');
+        } else if (v === 'matehunt') {
+            featMateHunt = !featMateHunt;
+            localStorage.setItem('chess_assist_feat_matehunt', featMateHunt ? 'true' : 'false');
+            if (!isPanelHidden) setStatus('♜', featMateHunt ? 'Глубокий поиск мата: вкл' : 'Глубокий поиск мата: выкл', [], '#00d4ff');
         } else if (v === 'hiddenrun') {
             featHiddenRun = !featHiddenRun;
             localStorage.setItem('chess_assist_feat_hiddenrun', featHiddenRun ? 'true' : 'false');
@@ -4115,7 +4177,7 @@
                 featMaterial ? 'материал' : '', featRandom ? 'рандом' : '', featCoords ? 'координаты' : '',
                 featPawnStruct ? 'пешки+' : '', featFastRating ? 'быстро' : '', featMoveLog ? 'лента' : '',
                 featRumble ? 'борьба⚔️' : '', featRoundAsk ? 'новый раунд🔁' : '',
-                featAutoMove ? 'авто-ход🤖' : '', featHiddenRun ? 'скрытно🙈' : '', featKeysOnly ? 'только бинды🔑' : ''].filter(Boolean);
+                featAutoMove ? 'авто-ход🤖' : '', featHiddenRun ? 'скрытно🙈' : '', featMateHunt ? 'мат♜' : '', featKeysOnly ? 'только бинды🔑' : ''].filter(Boolean);
             setStatus('⚙', `Фишки: ${on.length ? on.join(', ') : 'выкл'}`, [], '#fbbf24');
         }
     }
@@ -5103,6 +5165,11 @@
         if (tempoMode === 'bullet' && !ratingActive && tp.movetimeMax) {
             movetime = Math.min(movetime, Math.round(1 + Math.random() * (tp.movetimeMax - 1)));
         }
+        // глубокий мат-поиск: даём движку больше времени/глубины, чтобы видеть мат, как chess.com
+        if (featMateHunt && !ratingActive && tempoMode !== 'bullet' && tempoMode !== 'blitz') {
+            movetime = Math.max(movetime, tempoMode === 'slow' ? 4000 : 1200);
+            depth = Math.max(depth, 240);
+        }
         lastSearchFen = fen;
         lastSearchDepth = 0;
         if (featRumble && rumbleWorkers.length === RUMBLE_SIZE && rumbleWorkers.every(w => w && w.ready)) {
@@ -5695,7 +5762,59 @@
         }
     }
 
+    // материал-ориентированный выбор: при отставании гонимся за патом/шахами/разменами,
+    // при перевесе — упрощаем позицию и меняем фигуры
+    function applyMaterialTactics(styleApplied, mateFound) {
+        checkerNote = '';
+        if (featRumble || styleApplied || mateFound) return false;
+        if (currentMode !== 'j' && currentMode !== 'k') return false;
+        if (!multipvMoves.length) return false;
+        const report = materialReport(currentFen);
+        const ourSide = (myColor === 'w') ? report.w : report.b;
+        const oppSide = (myColor === 'w') ? report.b : report.w;
+        const our = (myColor === 'w') ? report.balance : -report.balance;
+
+        // чекер(mat SaaS): K+Q / K+R против insufficient material — мат уже неизбежен
+        const doomedMate = oppSide.simpleMate && ourSide.insufficient;
+        if (ourSide.insufficient && oppSide.simpleMate) checkerNote = 'ЧЕКЕР: МАТ У ОПП';
+        else if (ourSide.insufficient) checkerNote = 'ЧЕКЕР: НЕДОСТАТОЧНО';
+        else if (oppSide.insufficient) checkerNote = 'ЧЕКЕР: ОПП НЕ МОЖЕТ';
+
+        // пат — только при прям большом перевесе соперника или в уже проигранной чекером позиции
+        const wantStalemate = doomedMate || our <= -900;
+        if (!wantStalemate && our > -250 && our < 250 && !ourSide.insufficient && !oppSide.insufficient) return false;
+        const bestScore = multipvMoves[0].score;
+        const window = wantStalemate ? 140 : (our <= -250 ? 100 : 70);
+        const pool = multipvMoves.filter(m => bestScore - m.score <= window);
+
+        if (wantStalemate) {
+            const stale = pool.find(m => leadsToStalemate(currentFen, m.move)) ||
+                multipvMoves.find(m => leadsToStalemate(currentFen, m.move));
+            if (stale) {
+                selectedMove = stale.move; selectedPv = stale.pv || stale.move;
+                tacticNote = doomedMate ? 'ПАТ-ЕДИНСТВЕННЫЙ ШАНС' : 'ПАТ-ЛОВУШКА'; return true;
+            }
+        }
+        if (our <= -250) {
+            const chk = pool.find(m => moveGivesCheck(currentFen, m.move));
+            if (chk) {
+                selectedMove = chk.move; selectedPv = chk.pv || chk.move;
+                tacticNote = 'ШАХ-НАДЕЖДА'; return true;
+            }
+        }
+        const caps = pool.filter(m => capturedValue(currentFen, m.move) > 0)
+            .sort((a, b) => capturedValue(currentFen, b.move) - capturedValue(currentFen, a.move));
+        if (caps.length && !ourSide.insufficient) {
+            selectedMove = caps[0].move; selectedPv = caps[0].pv || caps[0].move;
+            tacticNote = our <= -250 ? 'РАЗМЕН' : 'УПРОЩЕНИЕ'; return true;
+        }
+        if (ourSide.insufficient) tacticNote = 'ИЩУ ПАТ';
+        return false;
+    }
+
     function processBestMove() {
+        tacticNote = '';
+        checkerNote = '';
         if (!multipvMoves.length) {
             if (!isPanelHidden) setStatus('⚠️', 'No move found', [], '#ff5555');
             return;
@@ -5805,14 +5924,24 @@
             }
         }
 
+        // forced mate: берём самую быструю матующую линию в любом режиме, кроме ф1/борьбы
+        const forcedMate = multipvMoves.find(m => m.isMate && m.mateIn > 0 && m.mateIn <= 200);
+        if (forcedMate && !featRumble && !styleApplied && currentMode !== 'f1') {
+            selectedMove = forcedMate.move;
+            selectedPv = forcedMate.pv || forcedMate.move;
+            isMate = true;
+            mateDistance = Math.max(1, Math.ceil(forcedMate.mateIn / 2));
+        }
+        if (!isMate) applyMaterialTactics(styleApplied, false);
+
         if (currentMode === 'k') {
-            const mateLine = multipvMoves.find(m => m.isMate && m.mateIn > 0 && m.mateIn <= 6);
+            const mateLine = multipvMoves.find(m => m.isMate && m.mateIn > 0 && m.mateIn <= 200);
             if (mateLine) {
                 selectedMove = mateLine.move;
                 selectedPv = mateLine.pv;
                 isMate = true;
-                mateDistance = mateLine.mateIn;
-            } else {
+                mateDistance = Math.max(1, Math.ceil(mateLine.mateIn / 2));
+            } else if (!tacticNote) {
                 const bestScore = multipvMoves[0].score;
                 for (let i = 0; i < multipvMoves.length; i++) {
                     const item = multipvMoves[i];
@@ -5826,7 +5955,7 @@
                     }
                 }
             }
-        } else if (currentMode === 'j' && !styleApplied && !featRumble) {
+        } else if (currentMode === 'j' && !styleApplied && !featRumble && !tacticNote && !isMate) {
             const bestScore = multipvMoves[0].score;
             for (let i = 0; i < multipvMoves.length; i++) {
                 const item = multipvMoves[i];
@@ -5843,7 +5972,7 @@
             selectedMove = multipvMoves[0].move;
             selectedPv = multipvMoves[0].pv;
             isMate = multipvMoves[0].isMate;
-            mateDistance = multipvMoves[0].mateIn;
+            mateDistance = multipvMoves[0].isMate ? Math.max(1, Math.ceil(Math.abs(multipvMoves[0].mateIn) / 2)) : 0;
         }
 
         const pvMoves = selectedPv.split(' ').filter(m => m.length >= 4);
@@ -5931,7 +6060,7 @@
         const styleTag = { defensive: ' [DEF]', aggressive: ' [AGG]', gambit: ' [GMB]', positional: ' [POS]', sharp: ' [SHP]', solid: ' [SLD]', human: ' [HUM]', hunter: ' [HNT]', brilliant: ' [BRL]' }[engineStyle] || '';
         const ev = multipvMoves[0] || { score: 0, isMate: false, mateIn: 0 };
         const evalStr = !featEval ? '' : (ev.isMate
-            ? `#${ev.mateIn < 0 ? '-' : ''}${Math.abs(ev.mateIn)}`
+            ? `#${ev.mateIn < 0 ? '-' : ''}${Math.max(1, Math.ceil(Math.abs(ev.mateIn) / 2))}`
             : `${ev.score >= 0 ? '+' : ''}${(ev.score / 100).toFixed(2)}`) + (lastSearchDepth ? ` d${lastSearchDepth}` : '');
         const evMatePlies = ev.isMate ? Math.abs(ev.mateIn) : 0;
         const mateMoves = Math.max(1, Math.ceil(evMatePlies / 2));
@@ -5947,7 +6076,8 @@
         const color = (isStalemate || losingNow) ? '#ff4d4d'
             : winningNow ? '#00ff88'
                 : ((isMate || isBrilliant || currentMode === 'f1') ? '#00d4ff' : '#ff6b6b');
-        const extraText = staleSuffix(currentFen, ourMoves);
+        const extraText = staleSuffix(currentFen, ourMoves) +
+            (tacticNote ? ` · ${tacticNote}` : '') + (checkerNote ? ` · ${checkerNote}` : '');
         const cacheTag = lastWasCacheHit ? '⚡КЭШ · ' : '';
         const prefixText = `${cacheTag}${modeText}${styleTag}${evalStr ? ` · ${evalStr}` : ''}${extraText}`;
 
@@ -7181,6 +7311,7 @@
             case 'roundask': return featRoundAsk;
             case 'automove': return featAutoMove;
             case 'hiddenrun': return featHiddenRun;
+            case 'matehunt': return featMateHunt;
             case 'keysonly': return featKeysOnly;
             case 'repeat': return featRepeat;
             case 'clock': return featMoveClock;
@@ -7222,6 +7353,7 @@
             case 'roundask': featRoundAsk = v; break;
             case 'automove': featAutoMove = v; break;
             case 'hiddenrun': featHiddenRun = v; break;
+            case 'matehunt': featMateHunt = v; break;
             case 'keysonly': featKeysOnly = v; break;
             case 'repeat': featRepeat = v; break;
             case 'clock': featMoveClock = v; break;
