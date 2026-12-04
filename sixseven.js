@@ -211,6 +211,7 @@
     let suggestBadge = null;      // метка на подсказанном ходе (внутри highlightLayer)
     let tacticNote = '';          // пояснение материал-ориентированного выбора хода
     let checkerNote = '';         // диагноз чекера материала (SaaS-стиль)
+    let councilNote = '';         // результат встроенного совета бриллиантов
     let nextCheckSqs = [];        // куда будет шах после подсказанного хода
     let qualityTimer = null;
     let searchWatchdog = null;
@@ -5651,7 +5652,7 @@
             else processBestMove();
         } catch (err) {
             console.error('processBestMove error:', err);
-            if (!isPanelHidden) setStatus('⚠️', 'Ошибка разбора хода', [], '#ff5555');
+            if (!isPanelHidden) setStatus('⚠️', `Ошибка разбора хода: ${(err && err.message) || err}`, [], '#ff5555');
         } finally {
             ratingActive = false;
             pendingRating = null;
@@ -5928,9 +5929,64 @@
         return false;
     }
 
+    // встроенный совет из трёх бриллиантов: 3 алгоритма × по 3 мнения,
+    // побеждает ход, набравший больше всего голосов. Не отключается.
+    function brilliantCouncil(mod, baseCtx) {
+        if (!mod || typeof mod.choose !== 'function' || !baseCtx.moves || !baseCtx.moves.length) return null;
+        const variants = [
+            { temperature: Math.min(1, (baseCtx.temperature || 0) + 0.15), aggression: Math.min(1, (baseCtx.aggression || 0) + 0.1), sacBudget: (baseCtx.sacBudget || 0) + 60 },
+            { temperature: baseCtx.temperature || 0, aggression: baseCtx.aggression || 0, sacBudget: baseCtx.sacBudget || 0 },
+            { temperature: Math.max(0, (baseCtx.temperature || 0) - 0.15), aggression: Math.max(0, (baseCtx.aggression || 0) - 0.1), sacBudget: Math.max(0, (baseCtx.sacBudget || 0) - 60) }
+        ];
+        const isLegal = function (uci) {
+            if (!uci || uci.length < 4) return false;
+            if (baseCtx.moves.some(m => m.move === uci)) return true;
+            if (typeof Chess === 'undefined') return false;
+            try {
+                const g = new Chess(baseCtx.fen);
+                return !!g.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || undefined });
+            } catch (e) { return false; }
+        };
+        const scoreFor = function (uci) {
+            const m = baseCtx.moves.find(x => x.move === uci);
+            return m ? m.score : -Infinity;
+        };
+        const votes = new Map();
+        let brilliant = false;
+        let total = 0;
+        for (const v of variants) {
+            const used = new Set();
+            for (let round = 0; round < 3; round++) {
+                const available = baseCtx.moves.filter(m => !used.has(m.move));
+                if (!available.length) break;
+                let pick = null;
+                try {
+                    pick = mod.choose(Object.assign({}, baseCtx, v, { council: true, moves: available }));
+                } catch (e) { pick = null; }
+                if (!pick || !pick.move || !isLegal(pick.move) || used.has(pick.move)) break;
+                used.add(pick.move);
+                votes.set(pick.move, (votes.get(pick.move) || 0) + 1);
+                total++;
+                if (pick.brilliant) brilliant = true;
+            }
+        }
+        if (!votes.size) return null;
+        let bestMove = null, bestCount = -1, bestScore = -Infinity;
+        votes.forEach((count, uci) => {
+            const sc = scoreFor(uci);
+            if (count > bestCount || (count === bestCount && sc > bestScore)) {
+                bestMove = uci; bestCount = count; bestScore = sc;
+            }
+        });
+        const src = baseCtx.moves.find(m => m.move === bestMove);
+        councilNote = `СОВЕТ ${bestCount}/${total}`;
+        return { move: bestMove, pv: src ? (src.pv || src.move) : bestMove, brilliant, votes: bestCount, count: total };
+    }
+
     function processBestMove() {
         tacticNote = '';
         checkerNote = '';
+        councilNote = '';
         if (!multipvMoves.length) {
             if (!isPanelHidden) setStatus('⚠️', 'No move found', [], '#ff5555');
             return;
@@ -5960,7 +6016,7 @@
             const styleMod = window.__CHESS_ASSIST_STYLES__ && window.__CHESS_ASSIST_STYLES__[engineStyle];
             if (styleMod && typeof styleMod.choose === 'function') {
                 try {
-                    const pick = styleMod.choose({
+                    const styleCtx = {
                         fen: currentFen,
                         moves: multipvMoves,
                         myColor, turnIsWhite, isMyTurn,
@@ -5969,12 +6025,31 @@
                         aggression: styleAggro / 100,
                         sacBudget: styleSac,
                         bookMove: (typeof getBookMove === 'function' ? getBookMove(currentFen) : null)
-                    });
+                    };
+                    const pick = engineStyle === 'brilliant'
+                        ? brilliantCouncil(styleMod, styleCtx)
+                        : styleMod.choose(styleCtx);
                     if (pick && pick.move) {
-                        selectedMove = pick.move;
-                        selectedPv = pick.pv || pick.move;
-                        isBrilliant = !!pick.brilliant;
-                        styleApplied = true;
+                        let legal = multipvMoves.some(m => m.move === pick.move);
+                        if (!legal && typeof Chess !== 'undefined') {
+                            try {
+                                const g = new Chess(currentFen);
+                                const mv = g.move({
+                                    from: pick.move.slice(0, 2),
+                                    to: pick.move.slice(2, 4),
+                                    promotion: pick.move[4] || undefined
+                                });
+                                legal = !!mv;
+                            } catch (e) { legal = false; }
+                        }
+                        if (legal) {
+                            selectedMove = pick.move;
+                            selectedPv = pick.pv || pick.move;
+                            isBrilliant = !!pick.brilliant;
+                            styleApplied = true;
+                        } else {
+                            console.warn('[Chess Assist] style returned illegal move:', pick.move);
+                        }
                     }
                 } catch (err) {
                     console.warn('[Chess Assist] style algorithm failed:', err);
@@ -6051,7 +6126,10 @@
             isMate = true;
             mateDistance = Math.max(1, Math.ceil(forcedMate.mateIn / 2));
         }
-        if (!isMate) applyMaterialTactics(styleApplied, false);
+        if (!isMate) {
+            try { applyMaterialTactics(styleApplied, false); }
+            catch (err) { console.warn('[Chess Assist] material tactics failed:', err); }
+        }
 
         if (currentMode === 'k') {
             const mateLine = multipvMoves.find(m => m.isMate && m.mateIn > 0 && m.mateIn <= 200);
@@ -6196,7 +6274,8 @@
             : winningNow ? '#00ff88'
                 : ((isMate || isBrilliant || currentMode === 'f1') ? '#00d4ff' : '#ff6b6b');
         const extraText = staleSuffix(currentFen, ourMoves) +
-            (tacticNote ? ` · ${tacticNote}` : '') + (checkerNote ? ` · ${checkerNote}` : '');
+            (tacticNote ? ` · ${tacticNote}` : '') + (checkerNote ? ` · ${checkerNote}` : '') +
+            (councilNote ? ` · ${councilNote}` : '');
         const cacheTag = lastWasCacheHit ? '⚡КЭШ · ' : '';
         const prefixText = `${cacheTag}${modeText}${styleTag}${evalStr ? ` · ${evalStr}` : ''}${extraText}`;
 
