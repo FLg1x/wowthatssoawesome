@@ -336,6 +336,12 @@
     // режим стиля: старый Contempt или новый алгоритм из styles/*.js
     let styleMode = localStorage.getItem('chess_assist_style_mode');
     if (styleMode !== 'contempt' && styleMode !== 'algorithm') styleMode = 'algorithm';
+    let styleTemp = parseFloat(localStorage.getItem('chess_assist_style_temp'));
+    if (!isFinite(styleTemp) || styleTemp < 0 || styleTemp > 100) styleTemp = 35;
+    let styleAggro = parseFloat(localStorage.getItem('chess_assist_style_aggro'));
+    if (!isFinite(styleAggro) || styleAggro < 0 || styleAggro > 100) styleAggro = 60;
+    let styleSac = parseFloat(localStorage.getItem('chess_assist_style_sac'));
+    if (!isFinite(styleSac) || styleSac < 0 || styleSac > 900) styleSac = 180;
 
     // темп показа хода: задержка перед мувом и глубина поиска
     const TEMPO = {
@@ -2937,6 +2943,14 @@
             </div>
         </div>
         <div class="menu-row">
+            <label>Управление алгоритмом</label>
+            <div class="ui-controls">
+                <label>temperature <input type="range" id="ca-style-temp" min="0" max="100" step="5"></label>
+                <label>агрессия <input type="range" id="ca-style-aggro" min="0" max="100" step="5"></label>
+                <label>бюджет жертвы, cp <input type="number" id="ca-style-sac" min="0" max="900" step="10"></label>
+            </div>
+        </div>
+        <div class="menu-row">
             <label>Темп</label>
             <div class="tabs" id="ca-tempo-tabs">
                 <div class="tab" data-v="normal">🕒 Обычный</div>
@@ -3175,6 +3189,26 @@
         if (!isPanelHidden) setStatus('⚙', `Режим: ${styleMode === 'algorithm' ? 'Алгоритм' : 'Contempt'}`, [], '#fbbf24');
     });
 
+    const styleTempInput = menuPanel.querySelector('#ca-style-temp');
+    const styleAggroInput = menuPanel.querySelector('#ca-style-aggro');
+    const styleSacInput = menuPanel.querySelector('#ca-style-sac');
+    styleTempInput.value = String(styleTemp);
+    styleAggroInput.value = String(styleAggro);
+    styleSacInput.value = String(styleSac);
+    styleTempInput.addEventListener('input', () => {
+        styleTemp = parseFloat(styleTempInput.value) || 0;
+        localStorage.setItem('chess_assist_style_temp', String(styleTemp));
+    });
+    styleAggroInput.addEventListener('input', () => {
+        styleAggro = parseFloat(styleAggroInput.value) || 0;
+        localStorage.setItem('chess_assist_style_aggro', String(styleAggro));
+    });
+    styleSacInput.addEventListener('change', () => {
+        styleSac = Math.max(0, Math.min(900, parseFloat(styleSacInput.value) || 0));
+        styleSacInput.value = String(styleSac);
+        localStorage.setItem('chess_assist_style_sac', String(styleSac));
+    });
+
     tempoTabs.addEventListener('click', (e) => {
         const tab = e.target.closest('.tab');
         if (!tab) return;
@@ -3270,6 +3304,7 @@
     function baseGameData(overrides) {
         return Object.assign({
             engineStyle: 'balanced', styleMode: 'algorithm', tempoMode: 'normal',
+            styleTemp: 35, styleAggro: 60, styleSac: 180,
             time: 1000, depth: 120, hash: 512, engineSource: 'github',
             side: 'auto', cat: 'all', opening: 'none', theme: 'glass',
             delayA: 0.4, delayB: null, autoMoveMode: 'normal',
@@ -3293,6 +3328,7 @@
             }),
             mk('game_brilliant', '💎 бриллиааант', {
                 engineStyle: 'brilliant', tempoMode: 'normal', delayA: 0.5, delayB: 1.1,
+                styleTemp: 70, styleAggro: 90, styleSac: 300,
                 randomStyle: 'plain', randomWindow: 12, humanWeight: 40, humanJitter: 20,
                 flags: mkFlags({ random: false, only: true, cache: true, bookline: true, fastrating: true, matehunt: true })
             }),
@@ -3308,6 +3344,7 @@
             }),
             mk('game_gambit', '🎲 гамбит', {
                 engineStyle: 'gambit', tempoMode: 'normal', delayA: 0.4, delayB: 0.9,
+                styleTemp: 60, styleAggro: 85, styleSac: 250,
                 randomStyle: 'human', randomWindow: 45, humanWeight: 120, humanJitter: 55,
                 opening: 'auto', flags: mkFlags({ random: true, bookall: true, bookline: true, only: false })
             }),
@@ -3375,7 +3412,8 @@
         const flags = {};
         ALL_FLAG_KEYS.forEach(k => { flags[k] = !!getFeatureFlag(k); });
         return baseGameData({
-            engineStyle, styleMode, tempoMode, time: engineMoveTime, depth: engineDepth, hash: engineHash,
+            engineStyle, styleMode, tempoMode, styleTemp, styleAggro, styleSac,
+            time: engineMoveTime, depth: engineDepth, hash: engineHash,
             engineSource, side: sideTab, cat: catTab, opening: openingChoice, theme: uiTheme,
             delayA: autoDelayA, delayB: isFinite(autoDelayB) ? autoDelayB : null, autoMoveMode,
             randomStyle, randomWindow, humanWeight: humanRandomWeight, humanJitter: humanRandomJitter,
@@ -3395,6 +3433,9 @@
     function persistSettings() {
         localStorage.setItem('chess_assist_style', engineStyle);
         localStorage.setItem('chess_assist_style_mode', styleMode);
+        localStorage.setItem('chess_assist_style_temp', String(styleTemp));
+        localStorage.setItem('chess_assist_style_aggro', String(styleAggro));
+        localStorage.setItem('chess_assist_style_sac', String(styleSac));
         localStorage.setItem('chess_assist_tempo', tempoMode);
         localStorage.setItem('chess_assist_time_custom', timeIsCustom ? 'true' : 'false');
         localStorage.setItem('chess_assist_depth_custom', depthIsCustom ? 'true' : 'false');
@@ -3447,6 +3488,9 @@
         if (Object.prototype.hasOwnProperty.call(STYLE_NAMES, d.engineStyle)) engineStyle = d.engineStyle;
         if (d.styleMode === 'contempt' || d.styleMode === 'algorithm') styleMode = d.styleMode;
         if (TEMPO[d.tempoMode]) tempoMode = d.tempoMode;
+        const st = parseFloat(d.styleTemp); styleTemp = isFinite(st) && st >= 0 && st <= 100 ? st : 35;
+        const sa = parseFloat(d.styleAggro); styleAggro = isFinite(sa) && sa >= 0 && sa <= 100 ? sa : 60;
+        const ss = parseFloat(d.styleSac); styleSac = isFinite(ss) && ss >= 0 && ss <= 900 ? ss : 180;
         const t = parseInt(d.time, 10); if (isFinite(t) && t >= 100 && t <= 120000) engineMoveTime = t;
         const dp = parseInt(d.depth, 10); if (isFinite(dp) && dp >= 4 && dp <= 500) engineDepth = dp;
         const hs = parseInt(d.hash, 10); if (HASH_OPTIONS.includes(hs)) engineHash = hs;
@@ -3474,6 +3518,9 @@
         hashSelect.value = String(engineHash);
         themeSelect.value = uiTheme;
         engineSrcSelect.value = engineSource;
+        styleTempInput.value = String(styleTemp);
+        styleAggroInput.value = String(styleAggro);
+        styleSacInput.value = String(styleSac);
         autoDelayAInput.value = String(autoDelayA);
         autoDelayBInput.value = isFinite(autoDelayB) ? String(autoDelayB) : '';
         updateCustomBox();
@@ -3687,6 +3734,9 @@
         { k: 'engineStyle', label: 'Стиль', type: 'select', options: Object.keys(STYLE_NAMES).map(k => [k, STYLE_NAMES[k]]) },
         { k: 'styleMode', label: 'Режим стиля', type: 'select', options: [['algorithm', 'Алгоритм'], ['contempt', 'Contempt']] },
         { k: 'tempoMode', label: 'Темп', type: 'select', options: Object.keys(TEMPO).map(k => [k, TEMPO[k].label]) },
+        { k: 'styleTemp', label: 'Temperature', type: 'number', min: 0, max: 100, step: 5 },
+        { k: 'styleAggro', label: 'Агрессия', type: 'number', min: 0, max: 100, step: 5 },
+        { k: 'styleSac', label: 'Бюджет жертвы, cp', type: 'number', min: 0, max: 900, step: 10 },
         { k: 'time', label: 'Время J, мс', type: 'number', min: 100, max: 120000, step: 100 },
         { k: 'depth', label: 'Глубина', type: 'number', min: 4, max: 500, step: 1 },
         { k: 'hash', label: 'Память, МБ', type: 'select', options: HASH_OPTIONS.map(h => [h, `${h} МБ`]) },
@@ -5915,6 +5965,9 @@
                         moves: multipvMoves,
                         myColor, turnIsWhite, isMyTurn,
                         mode: currentMode,
+                        temperature: styleTemp / 100,
+                        aggression: styleAggro / 100,
+                        sacBudget: styleSac,
                         bookMove: (typeof getBookMove === 'function' ? getBookMove(currentFen) : null)
                     });
                     if (pick && pick.move) {
@@ -6011,7 +6064,7 @@
                 const bestScore = multipvMoves[0].score;
                 for (let i = 0; i < multipvMoves.length; i++) {
                     const item = multipvMoves[i];
-                    if (bestScore - item.score <= 50 * wide) {
+                    if (bestScore - item.score <= (50 + styleSac + styleTemp / 2) * wide) {
                         if (isStrictSacrifice(item.move, currentFen)) {
                             selectedMove = item.move;
                             selectedPv = item.pv;
@@ -6025,7 +6078,7 @@
             const bestScore = multipvMoves[0].score;
             for (let i = 0; i < multipvMoves.length; i++) {
                 const item = multipvMoves[i];
-                if (bestScore - item.score <= 30 * wide) {
+                if (bestScore - item.score <= (30 + styleSac + styleTemp / 2) * wide) {
                     if (isStrictSacrifice(item.move, currentFen)) {
                         selectedMove = item.move;
                         selectedPv = item.pv;
