@@ -113,6 +113,7 @@
     let featBookAll = localStorage.getItem('chess_assist_feat_bookall') === 'true';
     let featRoundAsk = localStorage.getItem('chess_assist_feat_roundask') === 'true';
     let featAutoMove = localStorage.getItem('chess_assist_feat_automove') === 'true';
+    let featHiddenRun = localStorage.getItem('chess_assist_feat_hiddenrun') !== 'false';
     let autoMoveMode = localStorage.getItem('chess_assist_automove_mode');
     if (autoMoveMode !== 'pre' && autoMoveMode !== 'normal' && autoMoveMode !== 'analysis') autoMoveMode = 'normal';
     let premoveQueue = [];
@@ -232,11 +233,11 @@
     if (timeIsCustom) {
         if (!Number.isFinite(engineMoveTime) || engineMoveTime < 100 || engineMoveTime > 120000) { engineMoveTime = 1000; timeIsCustom = false; }
     } else if (!TIME_OPTIONS.includes(engineMoveTime)) engineMoveTime = 1000;
-    const DEPTH_OPTIONS = [120, 86, 64, 48, 40, 32, 24, 20, 16];
+    const DEPTH_OPTIONS = [500, 240, 120, 86, 64, 48, 40, 32, 24, 20, 16];
     let depthIsCustom = localStorage.getItem('chess_assist_depth_custom') === 'true';
     let engineDepth = parseInt(localStorage.getItem('chess_assist_depth'), 10);
     if (depthIsCustom) {
-        if (!Number.isFinite(engineDepth) || engineDepth < 4 || engineDepth > 150) { engineDepth = 120; depthIsCustom = false; }
+        if (!Number.isFinite(engineDepth) || engineDepth < 4 || engineDepth > 500) { engineDepth = 120; depthIsCustom = false; }
     } else if (!DEPTH_OPTIONS.includes(engineDepth)) engineDepth = 120;
 
     // радар пата: ходы, которые прямо сейчас дают пат
@@ -347,12 +348,12 @@
         'confetti', 'mood', 'chat', 'shake', 'pawn', 'threat', 'hang', 'reply', 'only',
         'autoj', 'cache', 'gifts', 'bookline', 'bookall', 'repeat', 'clock', 'material',
         'random', 'coords', 'pawnstruct', 'fastrating', 'movelog', 'rumble', 'roundask',
-        'automove', 'keysonly'
+        'automove', 'keysonly', 'hiddenrun'
     ];
 
     const BIND_ACTIONS = [
         { id: 'autoJ',          label: 'авто-J',          def: ']',    core: false },
-        { id: 'hide',           label: 'скрыть доску',    def: '[',    core: true },
+        { id: 'hide',           label: 'скрыть всё',      def: '[',    core: true },
         { id: 'pawn',           label: 'радар пешек',     def: 'p',    core: false },
         { id: 'combo',          label: 'комбо',           def: 'c',    core: false },
         { id: 'threat',         label: 'угрозы',          def: 't',    core: false },
@@ -394,6 +395,25 @@
     let activeGamePresetId = localStorage.getItem('chess_assist_active_game_preset') || '';
     let activeMenuPresetId = localStorage.getItem('chess_assist_active_menu_preset') || '';
     let currentKeyTokens = null;
+
+    const UI_CUSTOM_KEY = 'chess_assist_ui_custom_v1';
+    const DEFAULT_UI = {
+        accent: '#00ff88', accent2: '#00d4ff', danger: '#ff5c5c',
+        bg: '#101218', alpha: 0.92, text: '#e2e8f0', muted: '#94a3b8',
+        border: 'rgba(255,255,255,0.12)', radius: 12, blur: 12,
+        font: 1, glow: true, compact: false, motion: true, stealth: false
+    };
+    let uiCustom = Object.assign({}, DEFAULT_UI, loadJson(UI_CUSTOM_KEY, {}));
+
+    function hexToRgb(hex) {
+        const m = /^#([0-9a-f]{6})$/i.exec(String(hex || ''));
+        if (!m) return [0, 255, 136];
+        return [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)];
+    }
+    function rgbaOf(hex, a) {
+        const r = hexToRgb(hex);
+        return `rgba(${r[0]},${r[1]},${r[2]},${a})`;
+    }
 
     function keyTokens(e) {
         const s = new Set();
@@ -2406,6 +2426,13 @@
         .ps-icon:hover { opacity: 1; color: #00ff88; }
         .ps-icon.del:hover { color: #ff6b6b; }
         .preset-add { margin-top: 4px; text-align: center; border-style: dashed; font-size: 11px; }
+        .preset-quick { display: flex; gap: 6px; margin-top: 6px; }
+        .preset-quick .tab { flex: 1; text-align: center; font-size: 11px; }
+        .ui-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 10px; }
+        .ui-controls label { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; color: #94a3b8; }
+        .ui-controls input[type="color"] { width: 34px; height: 22px; padding: 0; border: 1px solid rgba(255,255,255,0.15); border-radius: 5px; background: none; cursor: pointer; }
+        .ui-controls input[type="range"] { width: 92px; cursor: pointer; }
+        .ui-controls input[type="checkbox"] { cursor: pointer; }
         .preset-modal {
             position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
             background: rgba(0,0,0,0.72); z-index: 1000013; pointer-events: auto;
@@ -2429,7 +2456,7 @@
         }
         .preset-flags { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 8px; }
         .preset-flags label { display: flex; align-items: center; gap: 5px; font-size: 10px; color: #cbd5e1; }
-        .preset-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+        .preset-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 14px; }
         .preset-btn {
             padding: 7px 13px; border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 700;
             color: #e2e8f0; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.15);
@@ -2477,6 +2504,95 @@
         .round-btn.yes { background: #00ff88; color: #04120a; border-color: #00ff88; }
         .round-btn.no { background: rgba(255, 77, 77, 0.15); border-color: rgba(255, 77, 77, 0.5); color: #ff8a8a; }
         .round-btn:hover { filter: brightness(1.15); }
+
+        /* ── кастомные токены оформления (пресеты меню) ─────────── */
+        :host {
+            --ca-accent: #00ff88;
+            --ca-accent-rgb: 0, 255, 136;
+            --ca-accent-2: #00d4ff;
+            --ca-danger: #ff5c5c;
+            --ca-bg: #101218;
+            --ca-bg-rgb: 16, 18, 24;
+            --ca-alpha: 0.92;
+            --ca-text: #e2e8f0;
+            --ca-muted: #94a3b8;
+            --ca-border: rgba(255,255,255,0.12);
+            --ca-radius: 12px;
+            --ca-radius-sm: 8px;
+            --ca-blur: 12px;
+            --ca-glow: 0 8px 32px rgba(0,0,0,0.6);
+            --ca-font: 1;
+        }
+        .menu-panel {
+            background: rgba(var(--ca-bg-rgb), var(--ca-alpha)) !important;
+            color: var(--ca-text) !important;
+            border-color: var(--ca-border) !important;
+            border-radius: var(--ca-radius) !important;
+            backdrop-filter: blur(var(--ca-blur)) !important;
+            -webkit-backdrop-filter: blur(var(--ca-blur)) !important;
+            box-shadow: var(--ca-glow), inset 0 1px 0 rgba(255,255,255,0.08) !important;
+            font-size: calc(12px * var(--ca-font));
+        }
+        .gear-btn {
+            background: rgba(var(--ca-bg-rgb), 0.85) !important;
+            color: var(--ca-muted) !important;
+            border-color: var(--ca-border) !important;
+            box-shadow: var(--ca-glow) !important;
+        }
+        .gear-btn.open, .gear-btn:hover { color: var(--ca-accent) !important; }
+        .menu-title { color: var(--ca-accent-2) !important; }
+        .menu-row label, .menu-hint { color: var(--ca-muted) !important; }
+        .tab {
+            color: var(--ca-muted) !important;
+            border-color: var(--ca-border) !important;
+            border-radius: var(--ca-radius-sm) !important;
+        }
+        .tab:hover { color: var(--ca-text) !important; border-color: var(--ca-accent-2) !important; }
+        .tab.active {
+            color: var(--ca-accent) !important;
+            border-color: var(--ca-accent) !important;
+            background: rgba(var(--ca-accent-rgb), 0.12) !important;
+        }
+        .op-item, .ps-item {
+            border-radius: var(--ca-radius-sm) !important;
+            border-color: transparent !important;
+        }
+        .op-item.active, .ps-item.active {
+            color: var(--ca-accent) !important;
+            border-color: var(--ca-accent) !important;
+            background: rgba(var(--ca-accent-rgb), 0.1) !important;
+        }
+        .preset-card, .round-card {
+            background: rgba(var(--ca-bg-rgb), 0.97) !important;
+            color: var(--ca-text) !important;
+            border-color: var(--ca-border) !important;
+            border-radius: var(--ca-radius) !important;
+        }
+        .preset-section { color: var(--ca-accent-2) !important; }
+        .preset-btn.save, .round-btn.yes {
+            background: var(--ca-accent) !important;
+            color: #04120a !important;
+            border-color: var(--ca-accent) !important;
+        }
+        .preset-btn.del, .round-btn.no {
+            background: rgba(var(--ca-danger-rgb, 255, 92, 92), 0.15) !important;
+            color: var(--ca-danger) !important;
+            border-color: var(--ca-danger) !important;
+        }
+        .preset-field input, .preset-field select, .engine-settings input, .engine-settings select {
+            border-color: var(--ca-border) !important;
+            border-radius: var(--ca-radius-sm) !important;
+            color: var(--ca-text) !important;
+        }
+        :host([data-ui-compact="1"]) .menu-panel { gap: 6px; padding: 10px 12px; }
+        :host([data-ui-compact="1"]) .tab { padding: 3px 7px; font-size: 11px; }
+        :host([data-ui-compact="1"]) .op-item, :host([data-ui-compact="1"]) .ps-item { padding: 4px 7px; }
+        :host([data-ui-motion="0"]) .menu-panel *, :host([data-ui-motion="0"]) .preset-modal * {
+            transition: none !important; animation: none !important;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .menu-panel *, .preset-modal * { transition: none !important; animation: none !important; }
+        }
     `;
     shadow.appendChild(menuStyleEl);
 
@@ -2697,6 +2813,29 @@
             <div class="preset-list" id="ca-menu-presets"></div>
             <div class="tab preset-add" id="ca-menu-preset-add">+ новый пресет меню</div>
             <div class="tab preset-add" id="ca-presets-json">⇅ экспорт / импорт JSON</div>
+            <div class="preset-quick">
+                <div class="tab" id="ca-preset-toggle-menu">O — меню</div>
+                <div class="tab" id="ca-preset-hide-all">[ — скрыть всё</div>
+            </div>
+        </div>
+        <div class="menu-row">
+            <label>Оформление меню (цвета и ощущения)</label>
+            <div class="ui-controls">
+                <label>акцент <input type="color" id="ca-ui-accent"></label>
+                <label>2-й акцент <input type="color" id="ca-ui-accent2"></label>
+                <label>опасное <input type="color" id="ca-ui-danger"></label>
+                <label>фон <input type="color" id="ca-ui-bg"></label>
+                <label>текст <input type="color" id="ca-ui-text"></label>
+                <label>приглушённый <input type="color" id="ca-ui-muted"></label>
+                <label>прозрачность <input type="range" id="ca-ui-alpha" min="0.4" max="1" step="0.02"></label>
+                <label>скругление <input type="range" id="ca-ui-radius" min="4" max="20" step="1"></label>
+                <label>блюр <input type="range" id="ca-ui-blur" min="0" max="24" step="1"></label>
+                <label>масштаб <input type="range" id="ca-ui-font" min="0.9" max="1.15" step="0.05"></label>
+                <label><input type="checkbox" id="ca-ui-glow"> свечение</label>
+                <label><input type="checkbox" id="ca-ui-compact"> компактно</label>
+                <label><input type="checkbox" id="ca-ui-motion"> анимации</label>
+                <label><input type="checkbox" id="ca-ui-stealth"> полное скрытие</label>
+            </div>
         </div>
         <div class="menu-row">
             <label>Темп</label>
@@ -2751,7 +2890,7 @@
             </div>
             <div class="engine-custom">
                 <label>своё время, мс: <input type="number" id="ca-time-custom" min="100" max="120000" step="100"></label>
-                <label>своя глубина: <input type="number" id="ca-depth-custom" min="4" max="150" step="1"></label>
+                <label>своя глубина: <input type="number" id="ca-depth-custom" min="4" max="500" step="1"></label>
             </div>
         </div>
         <div class="menu-row">
@@ -2797,6 +2936,7 @@
                 <div class="tab" data-v="rumble">⚔️ борьба крутяк</div>
                 <div class="tab" data-v="roundask">🔁 подтверждать новый раунд</div>
                 <div class="tab" data-v="automove">🤖 авто-ход (играть за меня)</div>
+                <div class="tab" data-v="hiddenrun">🙈 авто-J / авто-ход при скрытом меню</div>
             </div>
         </div>
         <div class="menu-row">
@@ -2849,6 +2989,8 @@
             <div class="preset-sub" id="ca-pm-sub"></div>
             <div id="ca-pm-body"></div>
             <div class="preset-actions">
+                <div class="preset-btn" id="ca-pm-menu">O — меню</div>
+                <div class="preset-btn" id="ca-pm-hide">[ — скрыть всё</div>
                 <div class="preset-btn" id="ca-pm-cancel">Отмена</div>
                 <div class="preset-btn del" id="ca-pm-delete">Удалить</div>
                 <div class="preset-btn" id="ca-pm-reset">⟲ Сбросить</div>
@@ -2903,6 +3045,11 @@
     function toggleMenu() {
         const vis = menuPanel.classList.toggle('visible');
         gearBtn.classList.toggle('open', vis);
+    }
+    function openMenu() {
+        if (isPanelHidden) togglePanel();
+        if (!menuPanel.classList.contains('visible')) toggleMenu();
+        else { gearBtn.classList.add('open'); }
     }
     gearBtn.addEventListener('click', toggleMenu);
 
@@ -3006,7 +3153,7 @@
     const DEFAULT_FLAG_ON = [
         'king', 'stale', 'eval', 'rating', 'check', 'graph', 'alerts', 'cache', 'gifts',
         'bookline', 'repeat', 'clock', 'material', 'pawnstruct', 'movelog', 'confetti',
-        'mood', 'chat', 'shake'
+        'mood', 'chat', 'shake', 'hiddenrun'
     ];
     function mkFlags(overrides) {
         const f = {};
@@ -3048,9 +3195,30 @@
                 engineStyle: 'brilliant', tempoMode: 'normal', delayA: 0.5, delayB: 1.1,
                 randomStyle: 'plain', randomWindow: 12, humanWeight: 40, humanJitter: 20,
                 flags: mkFlags({ random: false, only: true, cache: true, bookline: true, fastrating: true })
+            }),
+            mk('game_bullet', '🔥 пуля', {
+                engineStyle: 'aggressive', tempoMode: 'bullet', delayA: 0.05, delayB: 0.1,
+                randomStyle: 'plain', randomWindow: 18, humanWeight: 30, humanJitter: 20,
+                flags: mkFlags({ random: true, autoj: true, fastrating: true, graph: false, sound: false, confetti: false, chat: false })
+            }),
+            mk('game_analyst', '🔬 аналитик', {
+                engineStyle: 'positional', tempoMode: 'slow', time: 2500, depth: 120,
+                delayA: 0.8, delayB: 1.6, randomStyle: 'plain', randomWindow: 10,
+                flags: mkFlags({ autoj: true, rating: true, graph: true, cache: true, bookline: true, fastrating: false, sound: false, confetti: false })
+            }),
+            mk('game_gambit', '🎲 гамбит', {
+                engineStyle: 'gambit', tempoMode: 'normal', delayA: 0.4, delayB: 0.9,
+                randomStyle: 'human', randomWindow: 45, humanWeight: 120, humanJitter: 55,
+                opening: 'auto', flags: mkFlags({ random: true, bookall: true, bookline: true, only: false })
+            }),
+            mk('game_fortress', '🛡 крепость', {
+                engineStyle: 'solid', tempoMode: 'normal', delayA: 0.6, delayB: 1.2,
+                randomStyle: 'plain', randomWindow: 8, humanWeight: 20, humanJitter: 10,
+                flags: mkFlags({ random: false, autoj: false, automove: false, only: true, rating: true, graph: true, cache: true })
             })
         ];
     }
+    function menuUi(o) { return Object.assign({}, DEFAULT_UI, o || {}); }
     function systemMenuPresets() {
         const all = mkFlags({ keysonly: false });
         const core = mkFlags({});
@@ -3059,11 +3227,30 @@
         core.keysonly = true;
         const quiet = Object.assign({}, all, { sound: false, confetti: false, mood: false, chat: false, shake: false });
         const battle = Object.assign({}, quiet, { rumble: true, autoj: true, alerts: true, graph: true, cache: true, fastrating: true, bookline: true });
+        const uiFull   = menuUi({});
+        const uiClassic = menuUi({ accent: '#00d4ff', accent2: '#60a5fa', danger: '#ff6b6b', bg: '#101722', radius: 10, blur: 10, glow: false });
+        const uiQuiet  = menuUi({ accent: '#a78bfa', accent2: '#c4b5fd', danger: '#f43f5e', bg: '#0f0f23', radius: 16, blur: 14 });
+        const uiBattle = menuUi({ accent: '#f43f5e', accent2: '#fb923c', danger: '#ef4444', bg: '#1a0f16', radius: 10, blur: 16, compact: true });
+        const uiStealth = menuUi({ accent: '#64748b', accent2: '#94a3b8', danger: '#ef4444', bg: '#0b0b0f', blur: 0, glow: false, compact: true, stealth: true });
+        const uiMinimal = menuUi({ accent: '#94a3b8', accent2: '#64748b', danger: '#ef4444', bg: '#0b0b0b', radius: 8, blur: 0, glow: false, compact: true });
+        const uiStream = menuUi({ accent: '#e879f9', accent2: '#22d3ee', danger: '#fb7185', bg: '#12071a', radius: 16, blur: 18, font: 1.08 });
+        const uiNight = menuUi({ accent: '#60a5fa', accent2: '#818cf8', danger: '#f87171', bg: '#070b18', radius: 14, blur: 14, alpha: 0.95, glow: false });
+        const uiTrap = menuUi({ accent: '#fbbf24', accent2: '#f59e0b', danger: '#ef4444', bg: '#171206', radius: 10, blur: 10, compact: true });
+        const none = {}; ALL_FLAG_KEYS.forEach(k => { none[k] = false; });
+        const minimal = Object.assign({}, core, { keysonly: false });
+        const stream = mkFlags({ sound: true, confetti: true, mood: true, chat: true, shake: true, rumble: true, autoj: true, graph: true, movelog: true, bookline: true });
+        const night = Object.assign({}, all, { sound: false, confetti: false, shake: false });
+        const trap = mkFlags({ bookall: true, reply: true, hang: true, threat: true, alerts: true, pawn: true, only: true, cache: true, bookline: true, sound: false, confetti: false, mood: false, chat: false, shake: false });
         return [
-            { id: 'menu_full',    name: '🌟 Все фишки', system: true, data: { flags: all,   binds: defaultBinds() } },
-            { id: 'menu_classic', name: '🔒 Классика',   system: true, data: { flags: core,  binds: coreBinds() } },
-            { id: 'menu_quiet',   name: '🤫 Тихий',      system: true, data: { flags: quiet, binds: defaultBinds() } },
-            { id: 'menu_battle',  name: '⚔️ Боевой',     system: true, data: { flags: battle, binds: defaultBinds() } }
+            { id: 'menu_full',    name: '🌟 Все фишки', system: true, data: { flags: all,   binds: defaultBinds(), ui: uiFull } },
+            { id: 'menu_classic', name: '🔒 Классика',   system: true, data: { flags: core,  binds: coreBinds(),  ui: uiClassic } },
+            { id: 'menu_quiet',   name: '🤫 Тихий',      system: true, data: { flags: quiet, binds: defaultBinds(), ui: uiQuiet } },
+            { id: 'menu_battle',  name: '⚔️ Боевой',     system: true, data: { flags: battle, binds: defaultBinds(), ui: uiBattle } },
+            { id: 'menu_stealth', name: '🕵️ Инкогнито · полное скрытие', system: true, data: { flags: none, binds: coreBinds(), ui: uiStealth } },
+            { id: 'menu_minimal', name: '🧹 Минимал', system: true, data: { flags: minimal, binds: coreBinds(), ui: uiMinimal } },
+            { id: 'menu_stream',  name: '📹 Стрим',    system: true, data: { flags: stream,  binds: defaultBinds(), ui: uiStream } },
+            { id: 'menu_night',   name: '🌙 Ночной',   system: true, data: { flags: night,   binds: defaultBinds(), ui: uiNight } },
+            { id: 'menu_trap',    name: '🕳 Ловушки',  system: true, data: { flags: trap,    binds: defaultBinds(), ui: uiTrap } }
         ];
     }
     function allGamePresets() {
@@ -3098,7 +3285,7 @@
     function menuDataFromCurrent() {
         const flags = {};
         ALL_FLAG_KEYS.forEach(k => { flags[k] = !!getFeatureFlag(k); });
-        return { flags, binds: Object.assign({}, activeBinds) };
+        return { flags, binds: Object.assign({}, activeBinds), ui: Object.assign({}, uiCustom) };
     }
     function esc(v) {
         return String(v === undefined || v === null ? '' : v)
@@ -3161,7 +3348,7 @@
         if (d.styleMode === 'contempt' || d.styleMode === 'algorithm') styleMode = d.styleMode;
         if (TEMPO[d.tempoMode]) tempoMode = d.tempoMode;
         const t = parseInt(d.time, 10); if (isFinite(t) && t >= 100 && t <= 120000) engineMoveTime = t;
-        const dp = parseInt(d.depth, 10); if (isFinite(dp) && dp >= 4 && dp <= 150) engineDepth = dp;
+        const dp = parseInt(d.depth, 10); if (isFinite(dp) && dp >= 4 && dp <= 500) engineDepth = dp;
         const hs = parseInt(d.hash, 10); if (HASH_OPTIONS.includes(hs)) engineHash = hs;
         if (['github', 'local', 'nnue'].includes(d.engineSource)) engineSource = d.engineSource;
         if (['w', 'b', 'auto'].includes(d.side)) sideTab = d.side;
@@ -3216,11 +3403,12 @@
         if (featClassic) setClassicMode(false);
         const d = p.data;
         applyFlags(d.flags);
+        applyUi(d.ui, false);
         activeBinds = Object.assign(defaultBinds(), d.binds || {});
         savePresets();
         activeMenuPresetId = p.id;
         localStorage.setItem('chess_assist_active_menu_preset', p.id);
-        markFeatureTabs(); redrawActiveLine(); renderPresetLists(); renderMenuHint();
+        markFeatureTabs(); redrawActiveLine(); renderPresetLists(); renderMenuHint(); refreshPresetQuick();
         if (announce && !isPanelHidden) setStatus('🎛', `Пресет меню: ${p.name}`, [], '#00d4ff');
     }
     function renderPresetLists() {
@@ -3258,14 +3446,123 @@
             `🎲 рандом: ${randomStyle === 'human' ? 'человечный — по сложности хода соперника' : 'обычный — static/random'}`
         ].join('<br>');
     }
+    function bindLabel(action) {
+        const b = canonBind(activeBinds[action]);
+        return b ? b : 'нет';
+    }
+    function refreshPresetQuick() {
+        const menuLabel = `Меню · ${bindLabel('menu')}`;
+        const hideLabel = `Скрыть всё · ${bindLabel('hide')}`;
+        const menuBtn = menuPanel.querySelector('#ca-preset-toggle-menu');
+        const hideBtn = menuPanel.querySelector('#ca-preset-hide-all');
+        if (menuBtn) menuBtn.textContent = menuLabel;
+        if (hideBtn) hideBtn.textContent = hideLabel;
+        const pmMenu = presetModal.querySelector('#ca-pm-menu');
+        const pmHide = presetModal.querySelector('#ca-pm-hide');
+        if (pmMenu) pmMenu.textContent = menuLabel;
+        if (pmHide) pmHide.textContent = hideLabel;
+    }
+    menuPanel.querySelector('#ca-preset-toggle-menu').addEventListener('click', () => {
+        if (presetModal.classList.contains('visible')) closePresetEditor();
+        openMenu();
+    });
+    menuPanel.querySelector('#ca-preset-hide-all').addEventListener('click', () => {
+        if (presetModal.classList.contains('visible')) closePresetEditor();
+        togglePanel();
+    });
+    refreshPresetQuick();
     renderMenuHint();
 
+    const UI_FIELDS = [
+        { k: 'accent',  label: 'Акцент',        type: 'color' },
+        { k: 'accent2', label: '2-й акцент',    type: 'color' },
+        { k: 'danger',  label: 'Опасное',       type: 'color' },
+        { k: 'bg',      label: 'Фон',           type: 'color' },
+        { k: 'text',    label: 'Текст',         type: 'color' },
+        { k: 'muted',   label: 'Приглушённый',  type: 'color' },
+        { k: 'alpha',   label: 'Прозрачность',  type: 'number', min: 0.4, max: 1, step: 0.02 },
+        { k: 'radius',  label: 'Скругление',    type: 'number', min: 4, max: 20, step: 1 },
+        { k: 'blur',    label: 'Блюр, px',      type: 'number', min: 0, max: 24, step: 1 },
+        { k: 'font',    label: 'Масштаб',       type: 'number', min: 0.9, max: 1.15, step: 0.05 },
+        { k: 'glow',    label: 'Свечение',      type: 'check' },
+        { k: 'compact', label: 'Компактно',     type: 'check' },
+        { k: 'motion',  label: 'Анимации',      type: 'check' },
+        { k: 'stealth', label: 'Полное скрытие', type: 'check' }
+    ];
+    function applyUi(ui, announce) {
+        uiCustom = Object.assign({}, DEFAULT_UI, ui || {});
+        try { localStorage.setItem(UI_CUSTOM_KEY, JSON.stringify(uiCustom)); } catch (e) {}
+        const st = overlayHost.style;
+        const ac = hexToRgb(uiCustom.accent), ac2 = hexToRgb(uiCustom.accent2);
+        const dg = hexToRgb(uiCustom.danger), bg = hexToRgb(uiCustom.bg);
+        st.setProperty('--ca-accent', uiCustom.accent);
+        st.setProperty('--ca-accent-rgb', ac.join(','));
+        st.setProperty('--ca-accent-2', uiCustom.accent2);
+        st.setProperty('--ca-danger', uiCustom.danger);
+        st.setProperty('--ca-danger-rgb', dg.join(','));
+        st.setProperty('--ca-bg', uiCustom.bg);
+        st.setProperty('--ca-bg-rgb', bg.join(','));
+        st.setProperty('--ca-alpha', String(uiCustom.alpha));
+        st.setProperty('--ca-text', uiCustom.text);
+        st.setProperty('--ca-muted', uiCustom.muted);
+        st.setProperty('--ca-border', uiCustom.border || DEFAULT_UI.border);
+        st.setProperty('--ca-radius', `${uiCustom.radius}px`);
+        st.setProperty('--ca-radius-sm', `${Math.max(4, Math.round(uiCustom.radius * 0.66))}px`);
+        st.setProperty('--ca-blur', `${uiCustom.blur}px`);
+        st.setProperty('--ca-font', String(uiCustom.font));
+        st.setProperty('--ca-glow', uiCustom.glow ? `0 8px 32px rgba(${bg[0]},${bg[1]},${bg[2]},0.75)` : 'none');
+        overlayHost.dataset.uiCompact = uiCustom.compact ? '1' : '0';
+        overlayHost.dataset.uiMotion = uiCustom.motion ? '1' : '0';
+        setPanelHidden(uiCustom.stealth);
+        refreshUiControls();
+        if (announce && !isPanelHidden) setStatus('🎨', `Оформление: ${uiCustom.accent}`, [], '#00d4ff');
+    }
+    function refreshUiControls() {
+        const map = {
+            accent: ['#ca-ui-accent', 'value'], accent2: ['#ca-ui-accent2', 'value'],
+            danger: ['#ca-ui-danger', 'value'], bg: ['#ca-ui-bg', 'value'],
+            text: ['#ca-ui-text', 'value'], muted: ['#ca-ui-muted', 'value'],
+            alpha: ['#ca-ui-alpha', 'value'], radius: ['#ca-ui-radius', 'value'],
+            blur: ['#ca-ui-blur', 'value'], font: ['#ca-ui-font', 'value'],
+            glow: ['#ca-ui-glow', 'checked'], compact: ['#ca-ui-compact', 'checked'],
+            motion: ['#ca-ui-motion', 'checked'],
+            stealth: ['#ca-ui-stealth', 'checked']
+        };
+        Object.keys(map).forEach(k => {
+            const el = menuPanel.querySelector(map[k][0]);
+            if (el) el[map[k][1]] = uiCustom[k];
+        });
+    }
+    function saveUiToActivePreset() {
+        const p = findPreset('menu', activeMenuPresetId);
+        if (!p) return;
+        if (p.system) {
+            menuOverrides[p.id] = Object.assign({}, menuOverrides[p.id] || {}, { name: p.name, data: Object.assign({}, p.data, { ui: uiCustom }) });
+        } else {
+            const u = userMenuPresets.find(x => x.id === p.id);
+            if (u) u.data = Object.assign({}, u.data, { ui: uiCustom });
+        }
+        savePresets(); renderPresetLists();
+    }
+    Object.keys({
+        accent: 1, accent2: 1, danger: 1, bg: 1, text: 1, muted: 1,
+        alpha: 1, radius: 1, blur: 1, font: 1, glow: 1, compact: 1, motion: 1, stealth: 1
+    }).forEach(k => {
+        const el = menuPanel.querySelector('#ca-ui-' + k.replace(/[A-Z]/g, m => '-' + m.toLowerCase()));
+        if (!el) return;
+        el.addEventListener('input', () => {
+            uiCustom[k] = (el.type === 'checkbox') ? el.checked
+                : (el.type === 'color' ? el.value : parseFloat(el.value));
+            applyUi(uiCustom, false);
+            saveUiToActivePreset();
+        });
+    });
     const GAME_FIELDS = [
         { k: 'engineStyle', label: 'Стиль', type: 'select', options: Object.keys(STYLE_NAMES).map(k => [k, STYLE_NAMES[k]]) },
         { k: 'styleMode', label: 'Режим стиля', type: 'select', options: [['algorithm', 'Алгоритм'], ['contempt', 'Contempt']] },
         { k: 'tempoMode', label: 'Темп', type: 'select', options: Object.keys(TEMPO).map(k => [k, TEMPO[k].label]) },
         { k: 'time', label: 'Время J, мс', type: 'number', min: 100, max: 120000, step: 100 },
-        { k: 'depth', label: 'Глубина', type: 'number', min: 4, max: 150, step: 1 },
+        { k: 'depth', label: 'Глубина', type: 'number', min: 4, max: 500, step: 1 },
         { k: 'hash', label: 'Память, МБ', type: 'select', options: HASH_OPTIONS.map(h => [h, `${h} МБ`]) },
         { k: 'engineSource', label: 'Источник движка', type: 'select', options: [['github', 'GitHub'], ['nnue', 'NNUE'], ['local', 'Локальный']] },
         { k: 'side', label: 'Сторона', type: 'select', options: [['w', 'Белые'], ['b', 'Чёрные'], ['auto', 'Авто']] },
@@ -3292,6 +3589,8 @@
         if (f.type === 'select') {
             input = `<select id="${id}">` + f.options.map(o =>
                 `<option value="${esc(o[0])}"${String(value) === String(o[0]) ? ' selected' : ''}>${esc(o[1])}</option>`).join('') + `</select>`;
+        } else if (f.type === 'check') {
+            input = `<input id="${id}" type="checkbox"${value ? ' checked' : ''}>`;
         } else {
             input = `<input id="${id}" type="${f.type}" value="${esc(value)}"` +
                 (f.min !== undefined ? ` min="${f.min}"` : '') +
@@ -3323,6 +3622,8 @@
                 GAME_FIELDS.map(f => fieldHtml(f, data[f.k])).join('') + `</div>` + flagsHtml(data.flags);
         } else {
             html += flagsHtml(data.flags);
+            html += `<div class="preset-section">Оформление</div><div class="preset-grid">` +
+                UI_FIELDS.map(f => fieldHtml(f, (data.ui || uiCustom)[f.k])).join('') + `</div>`;
             html += `<div class="preset-section">Кейбинды</div><div class="preset-grid">` +
                 BIND_ACTIONS.map(a => fieldHtml({ k: 'bind_' + a.id, label: a.label, type: 'text' }, (data.binds || {})[a.id] || '')).join('') + `</div>`;
         }
@@ -3353,7 +3654,14 @@
             const el = pmBody.querySelector('#pmf_bind_' + a.id);
             binds[a.id] = el ? canonBind(el.value.slice(0, 16)) : '';
         });
-        return { name, data: { flags, binds } };
+        const ui = {};
+        UI_FIELDS.forEach(f => {
+            const el = pmBody.querySelector('#pmf_' + f.k);
+            if (!el) return;
+            ui[f.k] = f.type === 'check' ? !!el.checked
+                : (f.type === 'color' ? el.value : parseFloat(el.value));
+        });
+        return { name, data: { flags, binds, ui } };
     }
     function bindsValid(data) {
         const seen = {};
@@ -3426,6 +3734,8 @@
     }
     presetModal.querySelector('#ca-pm-save').addEventListener('click', saveEditor);
     presetModal.querySelector('#ca-pm-cancel').addEventListener('click', closePresetEditor);
+    presetModal.querySelector('#ca-pm-menu').addEventListener('click', () => { closePresetEditor(); openMenu(); });
+    presetModal.querySelector('#ca-pm-hide').addEventListener('click', () => { closePresetEditor(); togglePanel(); });
     pmDelete.addEventListener('click', deleteEditor);
     pmReset.addEventListener('click', resetEditor);
     presetModal.addEventListener('click', (e) => { if (e.target === presetModal) closePresetEditor(); });
@@ -3467,7 +3777,7 @@
     menuPanel.querySelector('#ca-presets-json').addEventListener('click', () => {
         const payload = JSON.stringify({
             game: userGamePresets, menu: userMenuPresets,
-            gameOverrides, menuOverrides, binds: activeBinds
+            gameOverrides, menuOverrides, binds: activeBinds, ui: uiCustom
         }, null, 2);
         const raw = window.prompt('Скопируй или вставь JSON пресетов', payload);
         if (raw === null) return;
@@ -3478,6 +3788,7 @@
             if (j.gameOverrides && typeof j.gameOverrides === 'object') gameOverrides = j.gameOverrides;
             if (j.menuOverrides && typeof j.menuOverrides === 'object') menuOverrides = j.menuOverrides;
             if (j.binds && typeof j.binds === 'object') activeBinds = Object.assign(defaultBinds(), j.binds);
+            if (j.ui && typeof j.ui === 'object') applyUi(j.ui, false);
             savePresets(); renderPresetLists(); renderMenuHint();
             const gp = findPreset('game', activeGamePresetId);
             const mp = findPreset('menu', activeMenuPresetId);
@@ -3609,7 +3920,7 @@
                     repeat: featRepeat, clock: featMoveClock, material: featMaterial, random: featRandom,
                     coords: featCoords, pawnstruct: featPawnStruct, fastrating: featFastRating, movelog: featMoveLog,
                     rumble: featRumble, roundask: featRoundAsk, keysonly: featKeysOnly,
-                    automove: featAutoMove
+                    automove: featAutoMove, hiddenrun: featHiddenRun
                 };
                 const on = !!featMap[v];
                 t.classList.toggle('active', on);
@@ -3750,6 +4061,10 @@
             localStorage.setItem('chess_assist_feat_automove', featAutoMove ? 'true' : 'false');
             if (!featAutoMove) cancelAutoMove();
             if (!isPanelHidden) setStatus('🤖', featAutoMove ? 'Авто-ход: вкл (будет жать клетки)' : 'Авто-ход: выкл', [], '#00d4ff');
+        } else if (v === 'hiddenrun') {
+            featHiddenRun = !featHiddenRun;
+            localStorage.setItem('chess_assist_feat_hiddenrun', featHiddenRun ? 'true' : 'false');
+            if (!isPanelHidden) setStatus('🙈', featHiddenRun ? 'Работа при скрытом меню: вкл' : 'Работа при скрытом меню: выкл', [], '#00d4ff');
         } else if (v === 'keysonly') {
             // безопасный режим и «классика» блокируют одни и те же клавиши —
             // снимаем классику, иначе выключение ничего не изменит
@@ -3800,7 +4115,7 @@
                 featMaterial ? 'материал' : '', featRandom ? 'рандом' : '', featCoords ? 'координаты' : '',
                 featPawnStruct ? 'пешки+' : '', featFastRating ? 'быстро' : '', featMoveLog ? 'лента' : '',
                 featRumble ? 'борьба⚔️' : '', featRoundAsk ? 'новый раунд🔁' : '',
-                featAutoMove ? 'авто-ход🤖' : '', featKeysOnly ? 'только бинды🔑' : ''].filter(Boolean);
+                featAutoMove ? 'авто-ход🤖' : '', featHiddenRun ? 'скрытно🙈' : '', featKeysOnly ? 'только бинды🔑' : ''].filter(Boolean);
             setStatus('⚙', `Фишки: ${on.length ? on.join(', ') : 'выкл'}`, [], '#fbbf24');
         }
     }
@@ -3859,7 +4174,7 @@
     depthCustomInput.addEventListener('change', () => {
         let v = parseInt(depthCustomInput.value, 10);
         if (!Number.isFinite(v) || v < 4) v = 4;
-        if (v > 150) v = 150;
+        if (v > 500) v = 500;
         depthCustomInput.value = String(v);
         engineDepth = v; depthIsCustom = true;
         localStorage.setItem('chess_assist_depth', String(v));
@@ -4608,6 +4923,8 @@
             }
         }
         if (autoMovePending && fen && fen !== autoMoveBaseFen) cancelAutoMove();
+        // авто-движок работает и при скрытом хелпере
+        maybeAutoJ();
         if (isPanelHidden) return;
         const sig = `${fen}|${forceFlipped}|${myColor}`;
         if (fen && fen !== lastClockFen) { lastClockFen = fen; lastFenChangeAt = Date.now(); }
@@ -4617,7 +4934,6 @@
         if (featThreatRadar && sig !== threatRadarFen) { threatRadarFen = sig; renderThreatRadar(); }
         if (featHang && sig !== hangFen) { hangFen = sig; renderHang(); }
         if (featGifts && sig !== giftFen) { giftFen = sig; renderGifts(); }
-        maybeAutoJ();
     }, 400);
     window.addEventListener('resize', () => {
         if (featPawnRadar) { pawnRadarFen = ''; renderPawnRadar(); }
@@ -4661,8 +4977,13 @@
         statusBox.innerHTML = `<span class="piece-icon">${icon}</span> <span style="color:${tc(color)}; text-transform: uppercase; font-size: 13px; letter-spacing: 1px;">${prefix}</span> ${movesHtml}`;
     }
 
+    function setPanelHidden(hidden) {
+        if (!!hidden !== !!isPanelHidden) togglePanel();
+    }
     function togglePanel() {
         isPanelHidden = !isPanelHidden;
+        uiCustom.stealth = isPanelHidden;
+        try { localStorage.setItem(UI_CUSTOM_KEY, JSON.stringify(uiCustom)); } catch (e) {}
         if (isPanelHidden) {
             statusBox.style.opacity = '0';
             statusBox.style.transform = 'translateY(10px)';
@@ -4686,6 +5007,11 @@
             renderCoords();
             hideBookLine();
             clearReply();
+            removeHighlights();
+            clearQualityBadge();
+            suggestBadge = null;
+            hideFutureRibbon();
+            clearFuturePlayback();
         } else {
             statusBox.style.opacity = '1';
             statusBox.style.transform = 'translateY(0)';
@@ -6294,6 +6620,8 @@
         if (isTypingTarget(realT)) return;
         if (presetModal && presetModal.contains(realT)) {
             if (e.key === 'Escape') { closePresetEditor(); return; }
+            if (bound('menu')) { closePresetEditor(); openMenu(); return; }
+            if (bound('hide')) { closePresetEditor(); togglePanel(); return; }
             return;
         }
         const CORE_BINDS = ['hide', 'color', 'flip', 'menu', 'best', 'three', 'forecast',
@@ -6852,6 +7180,7 @@
             case 'bookall': return featBookAll;
             case 'roundask': return featRoundAsk;
             case 'automove': return featAutoMove;
+            case 'hiddenrun': return featHiddenRun;
             case 'keysonly': return featKeysOnly;
             case 'repeat': return featRepeat;
             case 'clock': return featMoveClock;
@@ -6892,6 +7221,7 @@
             case 'bookall': featBookAll = v; break;
             case 'roundask': featRoundAsk = v; break;
             case 'automove': featAutoMove = v; break;
+            case 'hiddenrun': featHiddenRun = v; break;
             case 'keysonly': featKeysOnly = v; break;
             case 'repeat': featRepeat = v; break;
             case 'clock': featMoveClock = v; break;
@@ -6939,7 +7269,7 @@
 
     // AUTO J: анализ на каждом нашем ходу
     function maybeAutoJ() {
-        if (!featAutoJ || isPanelHidden) return;
+        if ((!featAutoJ && !featAutoMove) || (isPanelHidden && !featHiddenRun)) return;
         if (isCalculating || ratingActive || suggestTimer || premoveRunning || !isEngineReady || !engine) return;
         if (currentMode === 'k' || currentMode === 'f1' || futureActive || isChoosingFuture) return;
         const fen = getFEN();
@@ -6958,6 +7288,7 @@
 
     renderCoords();
     ensureMonoFonts();
+    applyUi(uiCustom, false);
     if (activeGamePresetId) {
         const gp = findPreset('game', activeGamePresetId);
         if (gp) applyGamePreset(gp, false);
