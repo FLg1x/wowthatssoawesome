@@ -185,6 +185,23 @@
     return undefined;
   }
 
+
+  //强制 взятие: после нашей жертвы у соперника нет защит, кроме как взять
+  function forcedRecapture(before, uci, us) {
+    const after = applyUci(before, uci);
+    if (!after) return false;
+    const to = uci.slice(2, 4);
+    let moves = [];
+    try { moves = after.moves({ verbose: true }); } catch (e) { return false; }
+    if (!moves.length) return false;
+    let caps = 0;
+    for (const mv of moves) {
+      const victim = after.get(mv.to);
+      if (victim && victim.color === us && mv.to === to) caps++;
+    }
+    return caps === moves.length || (caps >= 2 && caps / moves.length >= 0.75);
+  }
+
   // ── SEE: сколько материала реально теряется на поле to ─────────
   function attackersTo(g, sq, color) {
     const g2 = sideGame(g, color);
@@ -381,7 +398,9 @@
         lastPick: null,
         plan: null,
         hits: 0,
-        fails: 0
+        fails: 0,
+        sacChain: 0,
+        bestChain: 0
       };
       s.games = (s.games || 0) + 1;
     }
@@ -483,6 +502,12 @@
       game.hits++;
       store().brilliant = (store().brilliant || 0) + 1;
     }
+    if ((pick.sacLoss || 0) >= 200) {
+      game.sacChain = (game.sacChain || 0) + 1;
+      game.bestChain = Math.max(game.bestChain || 0, game.sacChain);
+    } else {
+      game.sacChain = 0;
+    }
   }
 
   // ── оценка атаки после хода ─────────────────────────────────────
@@ -516,6 +541,12 @@
     const sacNet = sacrificeNet(before, m.move, us); // < 0 = жертва
     const sacLoss = sacNet < 0 ? -sacNet : 0;
     const queenGrab = queenGrabRefutes(before, after, m.move, us);
+    const forceRecap = sacLoss >= 200 && !queenGrab &&
+      forcedRecapture(before, m.move, us);
+    const chainLive = (game.sacChain || 0) >= 1 && m.score >= topScore - 250;
+    const topSac = !queenGrab && m.score >= topScore - 30 && sacLoss >= 200 &&
+      f.expo >= 1 && f.escapeAfter <= 4;
+    const checkSac = !queenGrab && f.check && sacLoss >= 120;
 
     let mateLine = null;
     if (!immediateMate) {
@@ -540,6 +571,10 @@
     else if (mateLine) s += 7000 - 140 * mateLine.mateIn;
 
     if (queenGrab) s -= 420; // пешка «атакует ферзя», но наш ферзь гибнет — бландер
+    if (forceRecap) s += 320; // жертва с вынужденным ответом — чистая идея
+    if (chainLive && sacLoss >= 200) s += 150; // держим цепочку жертв
+    if (topSac) s += 180; // жертва, которую движок всё равно ставит первым
+    if (checkSac) s += 120; // шах-жертва: завлекаем короля
     if (sacLoss >= 200 && !queenGrab) {
       // жертва оправдана только матом или сильной атакой при живой оценке
       if (immediateMate || mateLine) s += 600;
@@ -547,9 +582,12 @@
       else s -= Math.min(600, sacLoss * 0.35);
     }
 
-    const brilliant = sacLoss >= 200 &&
-      (immediateMate || !!mateLine ||
-        (!queenGrab && m.score >= topScore - 120 && (f.expo >= 3 || f.escapeAfter === 0)));
+    const brilliant = !queenGrab &&
+      ((sacLoss >= 200 &&
+        (immediateMate || !!mateLine || forceRecap || f.check ||
+          (chainLive && (f.expo >= 2 || f.escapeAfter <= 2)) || topSac ||
+          (m.score >= topScore - 120 && (f.expo >= 3 || f.escapeAfter === 0)))) ||
+       checkSac);
 
     return {
       m: m,
@@ -561,6 +599,10 @@
       sacLoss: sacLoss,
       brilliant: brilliant,
       queenGrab: queenGrab,
+      forceRecap: forceRecap,
+      topSac: topSac,
+      checkSac: checkSac,
+      sacLoss: sacLoss,
       escapeAfter: f.escapeAfter,
       target: kingSq(after, enemy),
       planType: mateLine ? 'mate' : (f.escapeAfter <= 1 ? 'net' : 'hunt'),
@@ -715,6 +757,10 @@
       if (best.immediateMate) reason = 'мат';
       else if (best.mateLine) reason = 'форсированный мат в ' + (1 + Math.ceil(best.mateLine.mateIn / 2));
       else if (best.queenGrab) reason = 'пешка атакует ферзя, но ферзь гибнет';
+      else if (best.topSac) reason = 'жертва-завлечение';
+      else if (best.checkSac) reason = 'шах-жертва';
+      else if (best.forceRecap) reason = 'жертва с вынужденным взятием';
+      else if ((game.sacChain || 0) >= 2) reason = 'цепочка жертв ×' + game.sacChain;
       else if (best.sacLoss >= 200) reason = 'жертва за атаку';
       else if (game.plan && game.plan.type === 'net') reason = 'план: сеть на короля';
       else if (game.plan && game.plan.type === 'mate') reason = 'план: матовая атака';
