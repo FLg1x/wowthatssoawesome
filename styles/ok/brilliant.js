@@ -11,6 +11,8 @@
   const FILES = 'abcdefgh';
   const VALUE = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 20000 };
   const MEM_KEY = 'ca_brilliant_memory_v1';
+  const LS_KEY = 'ca_brilliant_memory_ls_v1';   // зеркало: переживает перезагрузку вкладки
+  const LS_TTL = 45 * 60 * 1000;                // зеркало старше 45 минут не восстанавливаем
   const TIME_BUDGET = 460;   // мс на один choose
   const NODE_CAP = 65000;    // узлов поиска на один choose
 
@@ -300,15 +302,37 @@
   const COMBO_NODES = 4000; // узлов на один combo-поиск
   const COMBO_QUOTA = 3;    // не больше 3 combo-поисков на один choose
 
-  // наша фигура села на поле, которое бьёт соперник и не бьём мы — жертва
-  function sacLike(g, uci, us) {
-    const to = uci.slice(2, 4);
-    const landed = g.get(to);
-    if (!landed || landed.color !== us || landed.type === 'k') return 0;
-    const enemy = opp(us);
-    if (!attacked(g, to, enemy)) return 0;
-    if (attacked(g, to, us)) return 0;
-    return val(landed.type);
+  // REAL price of a move, by static exchange evaluation: 0 = we give nothing,
+  // > 0 = how much material we actually hand over after the sequence settles.
+  // Unlike the old "landed on a square attacked by the enemy" test, this one
+  // counts what we took on the way — so Rxe5 followed by ...d6 winning the
+  // rook back is a sacrifice, but Bxg6 fxg6 with nothing to recapture is
+  // priced at the bishop minus the pawn, and a favourable trade is priced 0.
+  // Depth 3 here (the scorer uses 5): the tree only needs the bucket
+  // "is this a real giveaway", not the exact number.
+  const SAC_CACHE = new Map();
+  function sacCost(before, uci, us, afterPre) {
+    const key = before.fen() + '|' + uci;
+    const hit = SAC_CACHE.get(key);
+    if (hit !== undefined) return hit;
+    const after = afterPre || applyUci(before, uci);
+    let cost = 0;
+    if (after) {
+      const to = uci.slice(2, 4);
+      const landed = after.get(to);
+      if (landed && landed.color === us && landed.type !== 'k') {
+        const enemy = opp(us);
+        if (attacked(after, to, enemy)) {
+          const captured = before.get(to);
+          const theirBest = seeRec(after, to, enemy, 3);
+          const net = (captured ? val(captured.type) : 0) - theirBest;
+          if (net < 0) cost = -net;
+        }
+      }
+    }
+    if (SAC_CACHE.size > 6000) SAC_CACHE.clear();
+    SAC_CACHE.set(key, cost);
+    return cost;
   }
 
   function worstKey(n) {
@@ -418,7 +442,7 @@
         if (attacked(after, sq, us) && !attacked(g, sq, us)) gain++;
       }
       const escDrop = esc - escapeCount(after, enemy);
-      const sac = sacLike(after, uciOf(m), us);
+      const sac = sacCost(g, uciOf(m), us, after);
       if (gain > 0 || escDrop > 0 || sac >= 100) {
         out.push({ m: m, w: 20 + gain * 8 + escDrop * 12 + (sac >= 100 ? 15 : 0), quiet: true });
       }
@@ -486,7 +510,7 @@
       const uci = uciOf(m);
       const after = applyUci(g, uci);
       if (!after) continue;
-      const sac = sacLike(after, uci, us) >= 100 ? 1 : 0;
+      const sac = sacCost(g, uci, us, after) >= 100 ? 1 : 0;
       if (isMate(after)) {
         const node = { turn: us, move: uci, kids: null, mateIn: 1, sacs: sac, forced: true, cover: 1 };
         if (!best || node.mateIn < best.mateIn) best = node;
@@ -561,12 +585,27 @@
   // ── память партии ───────────────────────────────────────────────
   function loadStore() {
     try {
-      if (typeof sessionStorage === 'undefined') return { game: null, games: 0, brilliant: 0 };
-      const raw = sessionStorage.getItem(MEM_KEY);
-      if (!raw) return { game: null, games: 0, brilliant: 0 };
-      const o = JSON.parse(raw);
-      return o && typeof o === 'object' ? o : { game: null, games: 0, brilliant: 0 };
-    } catch (e) { return { game: null, games: 0, brilliant: 0 }; }
+      let o = null;
+      if (typeof sessionStorage !== 'undefined') {
+        const raw = sessionStorage.getItem(MEM_KEY);
+        if (raw) o = JSON.parse(raw);
+      }
+      if (o && typeof o === 'object') return o;
+      // вкладку перезагрузили — sessionStorage пуст, поднимаем зеркало из
+      // localStorage, пока оно свежее. gameState() сама сбросит game, если
+      // fullmove откатился (новая партия), так что протухший план не выживет.
+      if (typeof localStorage !== 'undefined') {
+        const lraw = localStorage.getItem(LS_KEY);
+        if (lraw) {
+          const lo = JSON.parse(lraw);
+          if (lo && lo.savedAt && Date.now() - lo.savedAt < LS_TTL &&
+              lo.store && typeof lo.store === 'object') {
+            return lo.store;
+          }
+        }
+      }
+    } catch (e) {}
+    return { game: null, games: 0, brilliant: 0 };
   }
 
   let STORE = null;
@@ -576,9 +615,14 @@
   }
 
   function saveStore() {
+    const s = store();
     try {
-      if (typeof sessionStorage === 'undefined') return;
-      sessionStorage.setItem(MEM_KEY, JSON.stringify(store()));
+      if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(MEM_KEY, JSON.stringify(s));
+    } catch (e) {}
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(LS_KEY, JSON.stringify({ savedAt: Date.now(), store: s }));
+      }
     } catch (e) {}
   }
 
