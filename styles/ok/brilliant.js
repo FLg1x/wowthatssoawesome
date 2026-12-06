@@ -63,9 +63,13 @@
     return mk(parts.join(' ')) || mk(g.fen());
   }
 
+  // Ключ — первые три поля FEN, а не полный FEN: move-counter и номер хода
+  // различают один и тот же эндшпиль, достигнутый разными путями, и при
+  // полном ключе кэш промахивался почти всегда (это и было 2/3 времени узла).
+  // Атака поля от часов не зависит, так что укрупнение ключа корректно.
   const attackCache = new Map();
   function attackMap(g, color) {
-    const key = g.fen() + '|' + color;
+    const key = fenKey(g.fen()) + '|' + color;
     let map = attackCache.get(key);
     if (map) return map;
     map = Object.create(null);
@@ -73,8 +77,8 @@
     let moves = [];
     try { moves = g2.moves({ verbose: true }); } catch (e) { moves = []; }
     for (const m of moves) map[m.to] = true;
+    if (attackCache.size > 4000) attackCache.clear();
     attackCache.set(key, map);
-    if (attackCache.size > 900) attackCache.clear();
     return map;
   }
   function attacked(g, sq, color) { return !!attackMap(g, color)[sq]; }
@@ -181,13 +185,71 @@
     } catch (e) { return null; }
   }
 
-  // если ход возвращает в уже виденную позицию — ищем второй по крутости ход
-  function wouldRepeat(before, uci, counts) {
-    if (!counts || !uci || !Object.keys(counts).length) return false;
+  function fenKey(fen) { return (fen || '').split(' ').slice(0, 3).join(' '); }
+
+  // Идентичность позиции для мемо поиска: поля 1–4 FEN (фигуры, очередь,
+  // рокировки, взятие на проходе). Поля 5 и 6 (halfmove-часы и номер хода)
+  // различают одну и ту же позицию, достигнувшуюся разными путями, — с полным
+  // FEN транспозиции не схлопывались вообще, и это стоило примерно половины
+  // узлов. Взятие на проходе оставляем в ключе: оно меняет набор легальных
+  // ходов, а значит и доказательство. Halfmove-часы вне ключа могут дать
+  // ложное «не ничья» на глубине 6 — на 6 полуходов правило 50 ходов не решает.
+  function posKey(fen) { return (fen || '').split(' ').slice(0, 4).join(' '); }
+
+  // сколько раз позиция после этого хода уже встречалась (0 — свежая)
+  function repeatLevel(before, uci, counts) {
+    if (!counts || !uci || !Object.keys(counts).length) return 0;
     const after = applyUci(before, uci);
-    if (!after) return false;
-    const key = after.fen().split(' ').slice(0, 3).join(' ');
-    return (counts[key] || 0) > 0;
+    if (!after) return 0;
+    return counts[fenKey(after.fen())] || 0;
+  }
+
+  // если ход возвращает в уже виденную позицию — ищем второй по крутости ход
+  function wouldRepeat(before, uci, counts) { return repeatLevel(before, uci, counts) > 0; }
+
+  // своя история позиций: repeatCounts из ядра копятся только когда панель
+  // видна, а стиль вызывают и в скрытом режиме, плюс опрос каждые 400 мс
+  // пропускает быстрые ходы. Ключ — первые 3 поля FEN, как в ядре.
+  function noteSeen(game, k) {
+    if (!game.seen) game.seen = {};
+    game.seen[k] = (game.seen[k] || 0) + 1;
+    const keys = Object.keys(game.seen);
+    for (let i = 0; i < keys.length - 120; i++) delete game.seen[keys[i]];
+    if (game.seen[k] == null) game.seen[k] = 1;
+    return game.seen[k];
+  }
+
+  // сколько раз мы уже СТОИМ в этой позиции (наш ход). Повторный choose на
+  // той же позиции счётчик не накручивает: иначе «верни тот же ход» сам
+  // выглядел бы как цикл.
+  function notePosition(game, fen) {
+    const k = fenKey(fen);
+    if (game.lastKey === k) return (game.seen && game.seen[k]) || 1;
+    game.lastKey = k;
+    return noteSeen(game, k);
+  }
+
+  // позиция ПОСЛЕ нашего хода считается наравне: цикл «наш ход → его ответ»
+  // возвращается именно сюда, а наша очередь при этом выглядит новой. Без
+  // этой записи ладья a8/b8 против короля g1/h1 крутится вечно — wouldRepeat
+  // смотрит на позицию после хода, а в истории её никогда не было.
+  function noteAfter(game, fen) {
+    if (!fen) return 0;
+    const k = fenKey(fen);
+    // повторный choose на той же позиции не накручивает счётчик: иначе
+    // законный ход станет «повтором» просто потому, что мы переспросили
+    if (game.lastAfterKey === k) return (game.seen && game.seen[k]) || 1;
+    game.lastAfterKey = k;
+    return noteSeen(game, k);
+  }
+
+  // история ядра + наша собственная, по максимуму счётчиков
+  function countsFor(game, ctx) {
+    const out = Object.assign({}, (ctx && ctx.repeatCounts) || {});
+    if (game && game.seen) {
+      for (const k in game.seen) if ((out[k] || 0) < game.seen[k]) out[k] = game.seen[k];
+    }
+    return out;
   }
 
   function promote(g, from, to) {
@@ -225,19 +287,34 @@
     return out;
   }
 
+  // SEE на живой доске. Раньше здесь был mk(g.fen()) на каждого атакующего
+  // на каждой глубине — при размене 4-х пешек это десятки полных разборов FEN
+  // на один вызов, и именно эта функция съедала бюджет до того, как дерево
+  // успевало сделать первый узел. undo() есть и в 0.10.x, и в 1.x; если его
+  // нет, откатываемся на медленный, но верный путь через клон.
   function seeRec(g, sq, color, depth) {
     if (depth <= 0) return 0;
     const atk = attackersTo(g, sq, color);
     if (!atk.length) return 0;
+    const canUndo = typeof g.undo === 'function';
     let best = 0;
     for (const a of atk) {
       const target = g.get(sq);
       const gain = target ? val(target.type) : 0;
-      const g2 = mk(g.fen());
-      let mv = null;
-      try { mv = g2.move({ from: a.from, to: sq, promotion: promote(g2, a.from, sq) }); } catch (e) { mv = null; }
-      if (!mv) continue;
-      const sub = seeRec(g2, sq, opp(color), depth - 1);
+      let sub;
+      if (canUndo) {
+        let mv = null;
+        try { mv = g.move({ from: a.from, to: sq, promotion: promote(g, a.from, sq) }); } catch (e) { mv = null; }
+        if (!mv) continue;
+        sub = seeRec(g, sq, opp(color), depth - 1);
+        g.undo();
+      } else {
+        const g2 = mk(g.fen());
+        let mv = null;
+        try { mv = g2.move({ from: a.from, to: sq, promotion: promote(g2, a.from, sq) }); } catch (e) { mv = null; }
+        if (!mv) continue;
+        sub = seeRec(g2, sq, opp(color), depth - 1);
+      }
       const net = gain - sub;
       if (net > best) best = net;
     }
@@ -297,10 +374,23 @@
   // Узел, в котором ход у соперника: { turn: enemy, move: null, kids: {...}, ... }
   // Корень всегда строится на позиции ПОСЛЕ нашего хода, т.е. очередь соперника.
   const OUR_BRANCH = 5;     // ветвление на нашей стороне
-  const THEIR_BRANCH = 3;   // ветвление на стороне соперника
-  const COMBO_PLIES = 4;    // наш выбор → его ответ → подготовка → его ответ → жертва/мат
-  const COMBO_NODES = 4000; // узлов на один combo-поиск
-  const COMBO_QUOTA = 3;    // не больше 3 combo-поисков на один choose
+  const THEIR_BRANCH = 3;   // ветвление на стороне соперника (идея, не доказательство)
+  const THEIR_STRICT = 10;  // потолок на защиту в prove: ВСЕ взятия/шахи/побеги + тихие до 10
+  // plies считаются полуходами ОТ ПОЗИЦИИ ПОСЛЕ НАШЕГО ВХОДА. Значит 4 — это
+  // защита → наш удар → защита → мат, т.е. вход + 2 наших хода: трёхходовую
+  // комбинацию («подготовил → пожертвовал → мат») такое доказательство не
+  // доставало ни при каком бюджете узлов. Гейт mateIn <= 3 был недостижим по
+  // построению. 6 полуходов = вход + 3 наших хода.
+  const COMBO_PLIES = 6;    // идея: подготовка → жертва → мат
+  const COMBO_NODES = 2500; // узлов на один combo-поиск
+  const COMBO_QUOTA = 5;    // идей строим больше — доказываем всё равно мало
+  const PROVE_PLIES = 6;    // доказательство: вход → ЛЮБАЯ защита → удар → защита → мат
+  const PROVE_NODES = 4000; // узлов на одно доказательство
+  const PROVE_QUOTA = 3;    // доказательств на один choose: prove дороже combo
+  const SEARCH_TOP = 6;     // кандидатов допускаем до дерева: статика дешевле
+  const STATIC_SHARE = 0.45; // долю бюджета отдаём статике, остальное — поиск
+  const PAT_MAX = 8;        // шаблонных жертв добавляем сверх MultiPV
+  const PAT_SAC_MIN = 100;  // ниже — не жертва, а размен
 
   // REAL price of a move, by static exchange evaluation: 0 = we give nothing,
   // > 0 = how much material we actually hand over after the sequence settles.
@@ -413,49 +503,110 @@
     this.deadline = deadline;
     this.nodeCap = nodeCap;
     this.nodes = 0;
-    this.combos = 0;   // сколько планов построено за этот choose
+    this.combos = 0;   // сколько идей построено за этот choose
+    this.proves = 0;   // сколько доказательств потрачено
+    this.proved = 0;   // сколько идей прошло доказательство
     this.memo = new Map();
   }
 
+  // Режимы поиска:
+  //   'strict' — все защиты, наши ходы только форсирующие (готовый мат)
+  //   'prove'  — все взятия/шахи/побеги соперника + тихие до THEIR_STRICT,
+  //              наши ходы форсирующие и подготовка. Это ДОКАЗАТЕЛЬСТВО:
+  //              именно здесь ловится «а если он возьмёт не пешкой, а слоном».
+  //   'combo'  — обрезанные защиты, быстрая генерация идеи. forced=false.
   // наши кандидаты: форсирующие всегда; тихая «подготовка» — только когда
   // у соперника тесно (иначе это просто шум в дереве)
-  Searcher.prototype.ourMoves = function (g, us, enemy, moves, all, quiet) {
+  const SAC_LIVE_CACHE = new Map();
+
+  // Цена хода на живой доске: m — УЖЕ СДЕЛАННЫЙ ход, g — позиция ПОСЛЕ него.
+  // Позиция после хода вместе с ходом однозначно задаёт и «что мы взяли», и
+  // «кто берёт обратно» (это просто undo), так что ключ (после-позиция | uci)
+  // корректен и клон «до» не нужен.
+  function sacCostLive(g, m, us) {
+    const to = m.to;
+    const landed = g.get(to);
+    if (!landed || landed.color !== us || landed.type === 'k') return 0;
+    const enemy = opp(us);
+    if (!attacked(g, to, enemy)) return 0;
+    const key = fenKey(g.fen()) + '|' + uciOf(m);
+    const hit = SAC_LIVE_CACHE.get(key);
+    if (hit !== undefined) return hit;
+    const theirGain = seeRec(g, to, enemy, 3);
+    const net = (m.captured ? val(m.captured) : 0) - theirGain;
+    const cost = net < 0 ? -net : 0;
+    if (SAC_LIVE_CACHE.size > 6000) SAC_LIVE_CACHE.clear();
+    SAC_LIVE_CACHE.set(key, cost);
+    return cost;
+  }
+
+  // Тихая «подготовка» годится, только если вскрывает линию на короля,
+  // отнимает побег или сама является жертвой. coveredNow — какие поля зоны
+  // короля были атакованы ДО хода: считаем один раз на узел, а не на кандидата.
+  function prepScore(g, us, zone, coveredNow, esc, m) {
+    const enemy = opp(us);
+    let gain = 0;
+    for (let i = 0; i < zone.length; i++) {
+      if (!coveredNow[i] && attacked(g, zone[i], us)) gain++;
+    }
+    const escDrop = esc - escapeCount(g, enemy);
+    const sac = sacCostLive(g, m, us);
+    if (!(gain > 0 || escDrop > 0 || sac >= PAT_SAC_MIN)) return 0;
+    return 20 + gain * 8 + escDrop * 12 + (sac >= PAT_SAC_MIN ? 15 : 0);
+  }
+
+  Searcher.prototype.ourMoves = function (g, us, enemy, moves, mode, quiet) {
     const out = [];
-    const esc = escapeCount(g, enemy);
-    for (const m of moves) {
-      const san = m.san || '';
-      const forcing = !!(m.captured || m.promotion || san.indexOf('+') >= 0 || san.indexOf('#') >= 0);
-      if (forcing) {
+    const strict = mode === 'strict';
+    if (!quiet || strict) {
+      // форсирующие считаем без всякой доски: захват/шах/превращение/мат
+      for (const m of moves) {
+        const san = m.san || '';
+        if (!(m.captured || m.promotion || san.indexOf('+') >= 0 || san.indexOf('#') >= 0)) continue;
         let w = 100;
         if (san.indexOf('#') >= 0) w += 300;
         if (san.indexOf('+') >= 0) w += 60;
         if (m.captured) w += val(m.captured) / 10;
         out.push({ m: m, w: w, quiet: false });
-        continue;
       }
-      if (!quiet || all) continue; // строгий мат ищет только форсирующие — как раньше
-      const after = applyUci(g, uciOf(m));
-      if (!after) continue;
-      let gain = 0;
-      const z2 = kingZone(after, enemy);
-      for (const sq of z2) {
-        if (attacked(after, sq, us) && !attacked(g, sq, us)) gain++;
-      }
-      const escDrop = esc - escapeCount(after, enemy);
-      const sac = sacCost(g, uciOf(m), us, after);
-      if (gain > 0 || escDrop > 0 || sac >= 100) {
-        out.push({ m: m, w: 20 + gain * 8 + escDrop * 12 + (sac >= 100 ? 15 : 0), quiet: true });
+    } else {
+      const esc = escapeCount(g, enemy);
+      const zone = kingZone(g, enemy);
+      const coveredNow = [];
+      for (const sq of zone) coveredNow.push(attacked(g, sq, us));
+      const canUndo = typeof g.undo === 'function';
+      for (const m of moves) {
+        const san = m.san || '';
+        const forcing = !!(m.captured || m.promotion || san.indexOf('+') >= 0 || san.indexOf('#') >= 0);
+        if (forcing) {
+          let w = 100;
+          if (san.indexOf('#') >= 0) w += 300;
+          if (san.indexOf('+') >= 0) w += 60;
+          if (m.captured) w += val(m.captured) / 10;
+          out.push({ m: m, w: w, quiet: false });
+          continue;
+        }
+        let w = 0;
+        if (canUndo) {
+          let mv = null;
+          try { mv = g.move(moveObj(uciOf(m))); } catch (e) { mv = null; }
+          if (mv) { w = prepScore(g, us, zone, coveredNow, esc, m); g.undo(); }
+        } else {
+          const after = applyUci(g, uciOf(m));
+          if (after) w = prepScore(after, us, zone, coveredNow, esc, m);
+        }
+        if (w > 0) out.push({ m: m, w: w, quiet: true });
       }
     }
     out.sort(function (a, b) {
       if (a.quiet !== b.quiet) return a.quiet ? 1 : -1;
       return b.w - a.w;
     });
-    const lim = all ? moves.length : (quiet ? OUR_BRANCH : OUR_BRANCH - 2);
+    const lim = strict ? moves.length : OUR_BRANCH;
     return out.slice(0, lim).map(function (x) { return x.m; });
   };
 
-  // ответы соперника, которые реально меняют дело (для combo-плана)
+  // ответы соперника, которые реально меняют дело (для combo-идеи)
   Searcher.prototype.theirMoves = function (g, us, moves) {
     const enemy = opp(us);
     const scored = [];
@@ -474,19 +625,65 @@
     return scored.slice(0, THEIR_BRANCH).map(function (x) { return x.m; });
   };
 
-  // очередь соперника: all=true → мат обязан быть против ЛЮБОЙ защиты;
-  // all=false → держим ветки, где план жив, и помечаем неполноту как forced=false
-  Searcher.prototype.theirs = function (g, us, plies, all, moves) {
+  // Для доказательства: любое взятие, любой шах и любой побег короля обязаны
+  // быть перебраны — это те ходы, которыми план рушится. Тихие добираем
+  // по релевантности до THEIR_STRICT.
+  Searcher.prototype.theirStrict = function (g, us, moves) {
+    const must = [];
+    const rest = [];
+    for (const m of moves) {
+      const san = m.san || '';
+      const critical = !!(m.captured || m.promotion || m.piece === 'k' ||
+        san.indexOf('+') >= 0 || san.indexOf('#') >= 0);
+      if (critical) { must.push(m); continue; }
+      const victim = g.get(m.to);
+      let w = victim && victim.color === us ? 10 : 0;
+      rest.push({ m: m, w: w });
+    }
+    rest.sort(function (a, b) { return b.w - a.w; });
+    // must НЕ режется никогда: THEIR_STRICT ограничивает только тихие доборы.
+    // Именно поэтому prove позволяет давать полный бонус без скидки на cover —
+    // каждое взятие, каждый шах и каждый побег короля перебраны, и именно так
+    // опровергается план («а возьму-ка я слоном»). Трогать этот инвариант
+    // нельзя: скидка на cover была причиной фантомных матов в прошлой версии.
+    const out = must.slice();
+    for (const x of rest) {
+      if (out.length >= THEIR_STRICT) break;
+      out.push(x.m);
+    }
+    return out;
+  };
+
+  // очередь соперника. Ходы делаем на живой доске и откатываем: раньше каждый
+  // узел клонировал FEN через applyUci, а каждый клон — это полный разбор
+  // строки. При 26 мс на узел дерево из 6 полуходов не укладывалось в бюджет
+  // ни разу, и планировщик не запускался даже на 21-м узле.
+  Searcher.prototype.theirs = function (g, us, plies, mode, moves) {
     const enemy = opp(us);
-    const list = all ? moves : this.theirMoves(g, us, moves);
+    const list = mode === 'combo' ? this.theirMoves(g, us, moves)
+      : mode === 'prove' ? this.theirStrict(g, us, moves)
+      : moves;
     const kids = Object.create(null);
     let ok = 0, worst = 0, sacs = 0;
+    const strict = mode !== 'combo';
+    const canUndo = typeof g.undo === 'function';
     for (const m of list) {
-      const after = applyUci(g, uciOf(m));
-      if (!after) { if (all) return null; continue; }
-      const sub = this.tree(after.fen(), us, plies - 1, all);
-      if (!sub) { if (all) return null; continue; }
-      kids[uciOf(m)] = sub;
+      const uci = uciOf(m);
+      let sub = null;
+      if (canUndo) {
+        let mv = null;
+        try { mv = g.move(moveObj(uci)); } catch (e) { mv = null; }
+        // move() бросает ДО изменения доски — откатывать нечего
+        if (!mv) { if (strict) return null; continue; }
+        try { sub = this.descend(g, us, plies - 1, mode); }
+        finally { g.undo(); }
+      } else {
+        const after = applyUci(g, uci);
+        if (!after) { if (strict) return null; continue; }
+        sub = this.descend(after, us, plies - 1, mode);
+      }
+      if (!sub) { if (strict) return null; continue; }
+      kids[uci] = sub;
       ok++;
       if (sub.mateIn > worst) { worst = sub.mateIn; sacs = sub.sacs || 0; }
     }
@@ -494,57 +691,78 @@
     return {
       turn: enemy, move: null, kids: kids,
       mateIn: worst, sacs: sacs,
-      forced: all ? true : (list.length === moves.length && ok === list.length),
+      // prove перебирает не буквально всё (тихих добираем до 10), но все
+      // такические ответы — значит план держится против любого взятия/шаха/побега
+      forced: strict ? list.length >= moves.length || mode === 'strict'
+        : (list.length === moves.length && ok === list.length),
       cover: moves.length ? ok / moves.length : 1
     };
   };
 
   // очередь us: выбираем лучший наш ход (короткий мат, больше жертв)
-  Searcher.prototype.ours = function (g, us, plies, all, moves) {
+  Searcher.prototype.ours = function (g, us, plies, mode, moves) {
     const enemy = opp(us);
     // тихая «подготовка» имеет смысл, только когда королю соперника уже тесно
-    const quiet = !all && escapeCount(g, enemy) <= 3;
-    const list = this.ourMoves(g, us, enemy, moves, all, quiet);
+    const quiet = mode !== 'strict' && escapeCount(g, enemy) <= 3;
+    const list = this.ourMoves(g, us, enemy, moves, mode, quiet);
+    const cut = mode !== 'combo';
+    const canUndo = typeof g.undo === 'function';
     let best = null;
     for (const m of list) {
       const uci = uciOf(m);
-      const after = applyUci(g, uci);
-      if (!after) continue;
-      const sac = sacCost(g, uci, us, after) >= 100 ? 1 : 0;
-      if (isMate(after)) {
-        const node = { turn: us, move: uci, kids: null, mateIn: 1, sacs: sac, forced: true, cover: 1 };
-        if (!best || node.mateIn < best.mateIn) best = node;
-        if (all) break;
-        continue;
+      let node = null;
+      if (canUndo) {
+        let mv = null;
+        try { mv = g.move(moveObj(uci)); } catch (e) { mv = null; }
+        if (!mv) continue;
+        try { node = this.ourNode(g, us, plies, mode, m, uci); }
+        finally { g.undo(); }
+      } else {
+        const after = applyUci(g, uci);
+        if (!after) continue;
+        node = this.ourNode(after, us, plies, mode, m, uci);
       }
-      const child = this.tree(after.fen(), us, plies - 1, all);
-      if (!child) continue;
-      const node = {
-        turn: us, move: uci, kids: child.kids,
-        mateIn: 1 + child.mateIn,
-        sacs: sac + (child.sacs || 0),
-        forced: child.forced,
-        cover: child.cover
-      };
+      if (!node) continue;
       if (!best || node.mateIn < best.mateIn ||
           (node.mateIn === best.mateIn && node.sacs > best.sacs) ||
           (node.mateIn === best.mateIn && node.sacs === best.sacs && node.cover > best.cover)) {
         best = node;
       }
-      if (all && best.mateIn === 1) break;
+      if (cut && best.mateIn === 1) break;
     }
     return best;
   };
 
-  Searcher.prototype.tree = function (fen, us, plies, all) {
+  // один наш ход уже сделан, board — позиция после него
+  Searcher.prototype.ourNode = function (board, us, plies, mode, m, uci) {
+    const sac = sacCostLive(board, m, us) >= PAT_SAC_MIN ? 1 : 0;
+    if (isMate(board)) {
+      return { turn: us, move: uci, kids: null, mateIn: 1, sacs: sac, forced: true, cover: 1 };
+    }
+    const child = this.descend(board, us, plies - 1, mode);
+    if (!child) return null;
+    return {
+      turn: us, move: uci, kids: child.kids,
+      mateIn: 1 + child.mateIn,
+      sacs: sac + (child.sacs || 0),
+      forced: child.forced,
+      cover: child.cover
+    };
+  };
+
+  // Узел на ЖИВОЙ доске. Вход — позиция в g, выход — поддерево; g после
+  // возврата всегда в том же состоянии, в каком была перед вызовом.
+  Searcher.prototype.descend = function (g, us, plies, mode) {
     if (this.nodes++ > this.nodeCap) throw 'CA_NODE_CAP';
+    // часы на каждом узле. Раньше троттлил раз в 64 — и это был мой же бак:
+    // дедлайн горел ещё до старта дерева, а проверка срабатывала только на
+    // 64-м узле, так что nodes=64 во всех прогонах означало «поиск не начался»,
+    // а не «поиск уперся в кап». При 0.2 мс/узел цена Date.now() меньше процента
     if (Date.now() > this.deadline) throw 'CA_TIMEOUT';
     if (plies <= 0) return null;
-    const key = fen + '|' + plies + '|' + (all ? 1 : 0);
+    const key = posKey(g.fen()) + '|' + plies + '|' + mode;
     if (this.memo.has(key)) return this.memo.get(key);
 
-    const g = mk(fen);
-    if (!g) { this.memo.set(key, null); return null; }
     if (isMate(g)) {
       const res = g.turn() === us ? null
         : { turn: g.turn(), move: null, kids: null, mateIn: 0, sacs: 0, forced: true, cover: 1 };
@@ -558,29 +776,75 @@
     if (!moves.length) { this.memo.set(key, null); return null; }
 
     const res = g.turn() === us
-      ? this.ours(g, us, plies, all, moves)
-      : this.theirs(g, us, plies, all, moves);
+      ? this.ours(g, us, plies, mode, moves)
+      : this.theirs(g, us, plies, mode, moves);
     this.memo.set(key, res);
     return res;
+  };
+
+  // Корень всегда на отдельном клоне: поиск ходит по доске make/undo, и
+  // внешние before/after обязаны остаться нетронутыми. Бросок (таймаут или
+  // кап по узлам) означает конец этого корня — клон выбрасывается целиком,
+  // так что незакрытый undo наружу не утекает.
+  Searcher.prototype.root = function (fen, us, plies, mode) {
+    const g = mk(fen);
+    if (!g) return null;
+    return this.descend(g, us, plies, mode);
   };
 
   // строгий форс-мат (как раньше): все защиты перебраны, line не нужна —
   // вместо неё дерево; mateIn = число наших ходов до мата
   Searcher.prototype.mate = function (fen, us, plies) {
-    return this.tree(fen, us, plies, true);
+    return this.root(fen, us, plies, 'strict');
   };
 
-  // комбинация: подготовка (тихий ход) → жертва → мат. Ответы соперника
-  // режутся по релевантности, поэтому forced может оказаться false.
+  // комбинация-ИДЕЯ: подготовка (тихий ход) → жертва → мат. Ответы соперника
+  // режутся по релевантности, поэтому forced может оказаться false. Идею
+  // играем только после prove().
   Searcher.prototype.combo = function (fen, us, plies, nodeBudget) {
     const cap = this.nodeCap;
     this.nodeCap = this.nodes + nodeBudget;
     try {
-      return this.tree(fen, us, plies, false);
+      return this.root(fen, us, plies, 'combo');
     } finally {
       this.nodeCap = cap;
     }
   };
+
+  // ДОКАЗАТЕЛЬСТВО идеи: каждое взятие, каждый шах и каждый побег короля
+  // соперника перебраны. Возвращает дерево, в котором forced=true по тактическим
+  // ответам, — им и играем. Не прошло — идеи нет, сколько бы cover ни показывал.
+  Searcher.prototype.prove = function (fen, us, plies, nodeBudget) {
+    const cap = this.nodeCap;
+    this.nodeCap = this.nodes + nodeBudget;
+    this.proves++;
+    try {
+      return this.root(fen, us, plies, 'prove');
+    } finally {
+      this.nodeCap = cap;
+    }
+  };
+
+  // Проверенное дерево → готовые продолжения по фактическому ответу соперника.
+  // Храним худшие ветки первыми: именно они те, на которых план раньше «ломался».
+  function planBranch(root, us, cap) {
+    const out = {};
+    if (!root || root.turn === us || !root.kids) return out;
+    const keys = Object.keys(root.kids).sort(function (a, b) {
+      return (root.kids[b].mateIn || 0) - (root.kids[a].mateIn || 0);
+    });
+    for (let i = 0; i < keys.length && i < (cap || 8); i++) {
+      const k = keys[i];
+      const steps = comboSteps(root.kids[k], us);
+      if (steps.length) {
+        out[k] = {
+          moves: steps.map(function (s) { return s.our; }),
+          answers: steps.map(function (s) { return s.reply; })
+        };
+      }
+    }
+    return out;
+  }
 
   // ── память партии ───────────────────────────────────────────────
   function loadStore() {
@@ -713,10 +977,27 @@
     const want = plan.answers && plan.answers[i];
     const reply = oppReply(game.lastPick.fenAfter, fen);
     if (want && reply && reply !== want) {
-      // выбрал другую защиту: идею не бросаем, но дальше сверяемся с доской
-      plan.stale = true;
-      plan.fails = (plan.fails || 0) + 1;
+      // Plan is alive, not a script: prove() left us the refuted branches, so
+      // an unexpected defence is a jump, not a failure. Only a reply we never
+      // verified costs anything.
+      const br = plan.branch && reply ? plan.branch[reply] : null;
+      if (br && br.moves && br.moves.length) {
+        plan.moves = br.moves;
+        plan.answers = br.answers || [];
+        plan.idx = 0;
+        plan.jumps = (plan.jumps || 0) + 1;
+        plan.hits = (plan.hits || 0) + 1;
+        game.hits++;
+        plan.fails = 0;
+        plan.stale = false;
+        return;
+      }
+      // такой защиты в доказанном дереве не было: дальше идти по старому
+      // списку бессмысленно — позиция уже другая. План снимается целиком,
+      // следующий choose построит новый от реальной доски.
       game.fails++;
+      game.plan = null;
+      return;
     } else {
       plan.hits = (plan.hits || 0) + 1;
       game.hits++;
@@ -790,6 +1071,8 @@
   }
 
   function remember(game, fen, us, enemy, pick, mateLine) {
+    // фиксируем и позицию после хода: без неё двухходовой цикл невидим
+    noteAfter(game, pick.fenAfter);
     game.lastPick = {
       fen: fen,
       fenAfter: pick.fenAfter,
@@ -800,9 +1083,10 @@
       brilliant: pick.brilliant
     };
     if (pick.combo && pick.combo.node) {
-      // задуманная комбинация: вход + будущие наши ходы и ожидаемые защиты
-      const steps = comboSteps(pick.combo.node, us);
+      // доказанная комбинация: вход + будущие наши ходы и ожидаемые защиты,
+      // плюс готовые продолжения на каждую проверенную защиту соперника
       const root = pick.combo.node;
+      const steps = comboSteps(root, us);
       const entryReply = root.turn !== us ? worstKey(root) : null;
       const moves = [pick.move].concat(steps.map(function (s) { return s.our; }));
       const answers = [entryReply].concat(steps.map(function (s) { return s.reply; }));
@@ -811,11 +1095,14 @@
         target: pick.target,
         moves: moves,
         answers: answers,
+        branch: planBranch(root, us, 8),
         idx: 0,            // ходим moves[0] прямо сейчас
         hits: 0,
+        jumps: 0,
         fails: 0,
-        mateIn: pick.combo.node.mateIn,
-        sacs: pick.combo.node.sacs || 0,
+        mateIn: root.mateIn,
+        sacs: root.sacs || 0,
+        cover: root.cover || 0,
         bestEscapes: pick.escapeAfter,
         createdPly: game.lastFullmove
       } : null;
@@ -885,7 +1172,66 @@
     };
   }
 
-  function scoreCandidate(before, m, ctx, us, enemy, escBefore, game, searcher, topScore) {
+  // ── шаблоны жертв: ходы, которых нет в MultiPV ────────────────────
+  // Стиль раньше видел только топ-3 движка, а красивая жертва в них не
+  // попадает: движок её «не любит» ровно потому, что не докапывается до мата.
+  // Здесь перебираем ВСЕ легальные ходы и оставляем те, что реально отдают
+  // материал (sacCost по SEE) и при этом тактически меняют дело: шах, рост
+  // давления на зону короля или отнятие побега. Дальше их оценивает обычный
+  // scoreCandidate — то есть каждый проходит связку combo → prove.
+  function sacPatterns(before, us, enemy, ctx, limit) {
+    const out = [];
+    const esc = escapeCount(before, enemy);
+    if (esc > 5) return out;            // далеко до мата — шаблоны только шумят
+    let moves = [];
+    try { moves = before.moves({ verbose: true }); } catch (e) { return out; }
+    const zone = kingZone(before, enemy);
+    const budget = (typeof ctx.sacBudget === 'number' ? ctx.sacBudget : 220) + 140;
+    const cap = PAT_SAC_MIN + Math.round(160 * (typeof ctx.aggression === 'number' ? ctx.aggression : 0.6));
+    for (const m of moves) {
+      const uci = uciOf(m);
+      const after = applyUci(before, uci);
+      if (!after) continue;
+      const cost = sacCost(before, uci, us, after);
+      if (cost < cap || cost > budget) continue;   // не жертва / слишком дорого
+      const san = m.san || '';
+      const chk = san.indexOf('+') >= 0 || san.indexOf('#') >= 0;
+      let gain = 0;
+      const z2 = kingZone(after, enemy);
+      for (const sq of z2) {
+        if (attacked(after, sq, us) && !attacked(before, sq, us)) gain++;
+      }
+      const escDrop = esc - escapeCount(after, enemy);
+      if (!chk && gain === 0 && escDrop <= 0) continue;
+      // щит: бьём пешку рядом с королём или вскрываем линию тяжёлой фигурой
+      const victim = before.get(uci.slice(2, 4));
+      const shieldBreak = !!(victim && victim.type === 'p' &&
+        zone.indexOf(uci.slice(2, 4)) >= 0);
+      let tag = 'жертва';
+      if (chk) tag = 'шах-жертва';
+      else if (shieldBreak) tag = 'пробой щита';
+      else if (gain >= 2) tag = 'вскрытие линии';
+      else if (escDrop > 0) tag = 'отнятие побега';
+      else if (gain > 0) tag = 'устранение защитника';
+      out.push({
+        m: m, uci: uci,
+        w: (chk ? 120 : 0) + gain * 26 + escDrop * 22 + (shieldBreak ? 40 : 0) - cost / 12,
+        pattern: tag
+      });
+    }
+    out.sort(function (a, b) { return b.w - a.w; });
+    return out.slice(0, limit || PAT_MAX).map(function (x) {
+      return { move: x.uci, pv: x.uci, score: 0, template: true, pattern: x.pattern };
+    });
+  }
+
+  // phase='static' — только локальные признаки, без дерева. phase='deep' —
+  // поверх статики запускается mate/combo/prove. Разделение обязательно:
+  // статика на каждого кандидата это несколько клонов FEN (attackEval,
+  // sacrificeNet, forcedRecapture, queenGrabRefutes, sacCost), и в едином
+  // цикле она съедала весь бюджет ДО того, как поиск делал первый узел.
+  function scoreCandidate(before, m, ctx, us, enemy, escBefore, game, searcher, topScore, phase) {
+    const deep = phase !== 'static';
     const after = applyUci(before, m.move);
     if (!after) return null;
 
@@ -903,28 +1249,36 @@
     const sacPressure = f.check || f.expo >= 1 || f.escapeAfter <= 3;
 
     let mateLine = null;
-    if (!immediateMate) {
+    if (!immediateMate && deep && Date.now() < searcher.deadline) {
       try {
         mateLine = searcher.mate(after.fen(), us, 4);
       } catch (e) { mateLine = null; }
     }
     const isMateLine = !!(immediateMate || mateLine);
 
-    // собственный план: «хожу сюда → он защищается → ещё одна жертва → мат».
-    // Строим только когда готового мата нет и у короля соперника есть куда бежать —
-    // иначе это работа строгого mate().
+    // собственный план: «хожу сюда → ЛЮБАЯ его защита → ещё одна жертва → мат».
+    // Двухстадийно. combo() быстро рисует идею на обрезанных ответах — её
+    // берём в оборот только как зацепку. prove() перебирает все взятия, шахи
+    // и побеги короля: вот результат и играем. Идея, которая рассыпается от
+    // «а возьму-ка я слоном», до бонуса не доходит — cover больше не валюта.
     let combo = null;
-    if (!immediateMate && !mateLine && searcher.combos < COMBO_QUOTA) {
+    // квоту идей тратим только когда под ней есть время на доказательство:
+    // иначе combo рисует идею, prove до неё не доходит, а COMBO_QUOTA уже пуста
+    if (!immediateMate && !mateLine && deep && searcher.combos < COMBO_QUOTA &&
+        Date.now() < searcher.deadline) {
       try {
         searcher.combos++;
-        // в совете на вызов всего 110 мс — план строим в уменьшенном бюджете
+        // в совете на вызов всего 110 мс — идею строим в уменьшенном бюджете
         const budget = ctx.council ? 1500 : COMBO_NODES;
-        const node = searcher.combo(after.fen(), us, COMBO_PLIES, budget);
-        // обрезанное дерево — не доказательство: принимаем план только если мат
-        // либо проверен против всех защит, либо покрыта большая часть ответов
-        const sound = node && (node.forced || (node.cover || 0) >= 0.6);
-        if (sound && node.mateIn >= 1 && node.mateIn <= 3 && (node.sacs || 0) >= 1) {
-          combo = { node: node, fen: after.fen() };
+        const idea = searcher.combo(after.fen(), us, COMBO_PLIES, budget);
+        if (idea && idea.mateIn >= 1 && idea.mateIn <= 3 && (idea.sacs || 0) >= 1 &&
+            searcher.proves < PROVE_QUOTA) {
+          const proofBudget = ctx.council ? 2500 : PROVE_NODES;
+          const proof = searcher.prove(after.fen(), us, PROVE_PLIES, proofBudget);
+          if (proof && proof.mateIn >= 1 && proof.mateIn <= 3 && (proof.sacs || 0) >= 1) {
+            searcher.proved++;
+            combo = { node: proof, idea: idea, fen: after.fen() };
+          }
         }
       } catch (e) { combo = null; }
     }
@@ -946,8 +1300,9 @@
     if (immediateMate) s += 9000;
     else if (mateLine) s += 7000 - 140 * mateLine.mateIn;
     else if (combo) {
-      const gain = 6200 - 260 * combo.node.mateIn + 120 * (combo.node.sacs || 0);
-      s += combo.node.forced ? gain : gain * (0.35 + 0.45 * (combo.node.cover || 0));
+      // доказанная многоходовка: скидку на cover не даём, cover здесь только
+      // диагностика полноты тихих веток
+      s += 6600 - 260 * combo.node.mateIn + 140 * (combo.node.sacs || 0);
     }
 
     if (queenGrab) s -= 420; // пешка «атакует ферзя», но наш ферзь гибнет — бландер
@@ -1019,14 +1374,18 @@
       const us = ctx.myColor || before.turn();
       const enemy = opp(us);
       const game = gameState(ctx.fen);
+      const visits = notePosition(game, ctx.fen);   // сколько раз мы уже здесь
+      const counts = countsFor(game, ctx);          // история ядра + своя
       const escBefore = escapeCount(before, enemy);
 
-      // повторный вызов на той же позиции — отдаём тот же ход
-      if (game.lastPick && ctx.fen === game.lastPick.fen &&
+      // повторный вызов на той же позиции — отдаём тот же ход. visits <= 1
+      // обязателен: вернулись в позицию позже (Rc7-c8 / Rb8-c8 / Rc8-c7),
+      // и прежний выбор как раз и есть половина цикла
+      if (game.lastPick && visits <= 1 && ctx.fen === game.lastPick.fen &&
           game.lastPick.fenAfter && game.lastPick.move) {
         const legal = applyUci(before, game.lastPick.move);
         // план нельзя переигрывать, если он ведёт в уже пройденную позицию
-        if (legal && !wouldRepeat(before, game.lastPick.move, ctx.repeatCounts)) {
+        if (legal && !wouldRepeat(before, game.lastPick.move, counts)) {
           return {
             move: game.lastPick.move,
             pv: game.lastPick.move,
@@ -1076,7 +1435,13 @@
       }
 
       const council = !!ctx.council;
-      const deadline = Date.now() + (council ? 110 : TIME_BUDGET);
+      const t0 = Date.now();
+      const budget = council ? 110 : TIME_BUDGET;
+      const deadline = t0 + budget;
+      // статика обязана оставить резерв: без неё choose уходил в 1375 мс при
+      // TIME_BUDGET=460, потому что проверка дедлайна стояла только между
+      // кандидатами, а один кандидат мог потратить всё
+      const staticDeadline = t0 + Math.round(budget * STATIC_SHARE);
       const searcher = new Searcher(deadline, council ? 12000 : NODE_CAP);
 
       // 2) добавляем запланированный ход, даже если его нет в MultiPV
@@ -1089,22 +1454,41 @@
         seen[m.move] = true;
         candidates.push(m);
       }
+      // шаблоны жертв: то, чего движок в MultiPV не показал
+      const pats = sacPatterns(before, us, enemy, ctx, PAT_MAX);
+      for (const t of pats) {
+        if (!t.move || seen[t.move]) continue;
+        if (wouldRepeat(before, t.move, counts)) continue;
+        seen[t.move] = true;
+        candidates.push({ move: t.move, pv: t.pv, score: topScore - 90, template: true, pattern: t.pattern });
+      }
+
       const planned = planCurrentMove(game);
       if (planned && !seen[planned] && applyUci(before, planned)) {
-        seen[planned] = true;
-        candidates.push({
-          move: planned,
-          score: topScore - (game.plan.type === 'combo' ? 90 : 150),
-          pv: planned,
-          planMove: true
-        });
+        if (wouldRepeat(before, planned, counts)) {
+          // план ведёт обратно в пройденную позицию: гасим его, иначе +520
+          // за следование своей линии каждый ход тянет нас в цикл
+          if (game.plan) {
+            game.plan.stale = true;
+            game.plan.fails = (game.plan.fails || 0) + 1;
+            if (game.plan.fails >= 2) game.plan = null;
+          }
+        } else {
+          seen[planned] = true;
+          candidates.push({
+            move: planned,
+            score: topScore - (game.plan.type === 'combo' ? 90 : 150),
+            pv: planned,
+            planMove: true
+          });
+        }
       }
 
       const noRepeat = function (m) {
-        return !wouldRepeat(before, m.move, ctx.repeatCounts);
+        return !wouldRepeat(before, m.move, counts);
       };
       let usable = candidates.filter(noRepeat);
-      if (!usable.length && ctx.repeatCounts) {
+      if (!usable.length && Object.keys(counts).length) {
         // все ходы из MultiPV повторяют позицию — добираем свежие ходы ниже отсечки
         usable = ctx.moves.filter(function (m) {
           return m && m.move && !seen[m.move] && noRepeat(m) &&
@@ -1112,27 +1496,64 @@
         });
       }
       if (!usable.length) usable = candidates;
-      // сильные ходы первыми: если время/узлы кончатся, лучшие уже оценены
+      // свежее вперёд, внутри свежего — сильное: тасовка пройденного не должна
+      // выигрывать, а если время/узлы кончатся, лучшие уже оценены
       usable = usable.slice().sort(function (a, b) {
+        const ra = repeatLevel(before, a.move, counts);
+        const rb = repeatLevel(before, b.move, counts);
+        if (ra !== rb) return ra - rb;
         return (b.score || 0) - (a.score || 0);
       });
-      let best = null;
+      // фаза 1: статика по всем кандидатам, без дерева
+      const ranked = [];
       for (const m of usable) {
-        if (Date.now() > deadline && best) break;
+        if (Date.now() > staticDeadline && ranked.length) break;
         let sc = null;
         try {
-          sc = scoreCandidate(before, m, ctx, us, enemy, escBefore, game, searcher, topScore);
+          sc = scoreCandidate(before, m, ctx, us, enemy, escBefore, game, searcher, topScore, 'static');
         } catch (e) {
           sc = null;
         }
-        if (!sc) continue;
-        if (!best || sc.s > best.s ||
-            (sc.mateLine && best.mateLine && sc.mateLine.mateIn < best.mateLine.mateIn)) {
-          best = sc;
+        if (sc) ranked.push(sc);
+      }
+      if (!ranked.length) return null;
+      ranked.sort(function (a, b) {
+        if (a.immediateMate !== b.immediateMate) return a.immediateMate ? -1 : 1;
+        if (a.mateLine && b.mateLine && a.mateLine.mateIn !== b.mateLine.mateIn) {
+          return a.mateLine.mateIn - b.mateLine.mateIn;
+        }
+        return b.s - a.s;
+      });
+
+      // фаза 2: доказательство только по лучшим. Именно здесь рождается plan
+      // типа combo; в старом едином цикле до неё не доходило никогда
+      let best = ranked[0];
+      const deepTop = ranked.slice(0, council ? 3 : SEARCH_TOP);
+      for (const sc of deepTop) {
+        if (Date.now() > deadline) break;
+        let deep = null;
+        try {
+          deep = scoreCandidate(before, sc.m, ctx, us, enemy, escBefore, game, searcher, topScore, 'deep');
+        } catch (e) {
+          deep = null;
+        }
+        if (!deep) continue;
+        if (deep.s > best.s ||
+            (deep.mateLine && best.mateLine && deep.mateLine.mateIn < best.mateLine.mateIn) ||
+            (deep.combo && !best.combo)) {
+          best = deep;
         }
       }
 
       if (!best) return null;
+
+      // приборная панель: почему план построился или не построился. Наружу,
+      // чтобы можно было смотреть из консоли вкладки без правок стиля.
+      R.brilliant.lastStats = {
+        combos: searcher.combos, proves: searcher.proves, proved: searcher.proved,
+        nodes: searcher.nodes, ms: Date.now() - t0, planType: best.planType,
+        templates: pats.length
+      };
 
       // страховка от блаундера: если стиль выбрал ход заметно хуже движка
       // и это не мат и не жертва — отдаём лучший БЕЗОПАСНЫЙ ход движка
@@ -1146,7 +1567,12 @@
             const a2 = applyUci(before, c.move);
             return !queenGrabRefutes(before, a2, c.move, us);
           })
-          .sort(function (a, b) { return b.score - a.score; })[0];
+          .sort(function (a, b) {
+            const ra = repeatLevel(before, a.move, counts);
+            const rb = repeatLevel(before, b.move, counts);
+            if (ra !== rb) return ra - rb;
+            return b.score - a.score;
+          })[0];
         if (safe) {
           const after = applyUci(before, safe.move);
           if (after) {
@@ -1177,7 +1603,12 @@
       let reason;
       if (best.immediateMate) reason = 'мат';
       else if (best.mateLine) reason = 'форсированный мат в ' + best.mateLine.mateIn;
-      else if (line) reason = 'план: ' + line.join(' ');
+      else if (line) {
+        const pat = best.m.pattern ? best.m.pattern + ' → ' : '';
+        const mi = (best.combo && best.combo.node && best.combo.node.mateIn) ||
+          (game.plan && game.plan.mateIn) || 0;
+        reason = 'доказанный план (' + pat + 'мат в ' + mi + '): ' + line.join(' ');
+      }
       else if (best.queenGrab) reason = 'пешка атакует ферзя, но ферзь гибнет';
       else if (best.topSac) reason = 'жертва-завлечение';
       else if (best.checkSac) reason = 'шах-жертва';
