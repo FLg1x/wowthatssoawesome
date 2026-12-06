@@ -2,7 +2,7 @@
 // @name         The Swaggiest Chess Helper V.69.0 — Presets & Brilliancy Edition
 // @name:ru      Самый сваговый шахматный помощник V.69.0 — Пресеты и Бриллианты
 // @namespace    http://tampermonkey.net/
-// @version      69.1
+// @version      69.2
 // @updateURL    https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/main/sixseven.js
 // @downloadURL  https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/main/sixseven.js
 // @description  Stockfish WASM Assist: F2 color, F3 flip, Hunter style and multi-engine rumble voting.
@@ -212,6 +212,9 @@
     let suggestBadge = null;      // метка на подсказанном ходе (внутри highlightLayer)
     let tacticNote = '';          // пояснение материал-ориентированного выбора хода
     let checkerNote = '';         // диагноз чекера материала (SaaS-стиль)
+    let councilReport = [];        // полный разбор совета: вариант → ход → оценка
+    let councilBest = '';          // ход-победитель последнего совета
+    let councilPanelEl = null;     // панель разбора, создаётся лениво
     let councilNote = '';         // результат встроенного совета бриллиантов
     let nextCheckSqs = [];        // куда будет шах после подсказанного хода
     let qualityTimer = null;
@@ -2064,6 +2067,67 @@
         if (delta >= -180) return 'inaccuracy';
         if (delta >= -350) return 'mistake';
         return 'blunder';
+    }
+
+    // SAN для uci в конкретной позиции — только для показа, легальность уже проверена
+    function sanOfUci(fen, uci) {
+        if (typeof Chess === 'undefined' || !fen || !uci || uci.length < 4) return uci || '';
+        try {
+            const g = new Chess(fen);
+            const mv = g.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || undefined });
+            return mv ? mv.san : uci;
+        } catch (e) { return uci || ''; }
+    }
+
+    // Тот же класс, что получает сыгранный ход, но применённый к ходу,
+    // который предложил один из вариантов совета. Дельту считаем по линиям
+    // движка (multipv), а не по оценке самого стиля: иначе «бриллиант»
+    // подтверждал бы сам себя.
+    function classifyUci(lines, uci, fen) {
+        if (!lines || !lines.length) return { kind: 'good', delta: null, isSac: false };
+        const bestCp = evalToCp(lines[0]);
+        const isBest = sameMove(lines[0].move, uci);
+        let isSac = false;
+        if (typeof isStrictSacrifice === 'function') {
+            try { isSac = !!isStrictSacrifice(uci, fen || currentFen); } catch (e) { isSac = false; }
+        }
+        const delta = evalDeltaFromLines(lines, uci);
+        if (delta === null) return { kind: isBest ? 'best' : 'good', delta: null, isSac: isSac };
+        return { kind: classifyKnown(delta, isBest, isSac, bestCp), delta: delta, isSac: isSac };
+    }
+
+    function ensureCouncilPanel() {
+        if (councilPanelEl) return councilPanelEl;
+        const el = document.createElement('div');
+        el.style.cssText = 'position:fixed;left:24px;bottom:24px;max-width:380px;padding:10px 12px;' +
+            'border-radius:10px;background:rgba(10,12,18,0.93);border:1px solid rgba(34,211,238,0.35);' +
+            'color:#e2e8f0;font:12px/1.55 ui-monospace,Consolas,monospace;z-index:2147483646;' +
+            'pointer-events:none;white-space:pre-wrap;display:none;';
+        try { shadow.appendChild(el); } catch (e) { return null; }
+        councilPanelEl = el;
+        return el;
+    }
+
+    function hideCouncilPanel() {
+        if (councilPanelEl) councilPanelEl.style.display = 'none';
+    }
+
+    // Показывает ВСЕ голоса, а не только победителя:
+    // вариант → ход → метка класса → Δcp → подпись класса → причина стиля
+    function renderCouncilPanel() {
+        if (isPanelHidden || !councilReport.length) { hideCouncilPanel(); return; }
+        const el = ensureCouncilPanel();
+        if (!el) return;
+        const out = ['СОВЕТ БРИЛЛИАНТОВ'];
+        councilReport.forEach(function (r) {
+            const d = r.delta === null ? '—' : (r.delta >= 0 ? '+' + r.delta : String(r.delta));
+            out.push((r.move === councilBest ? '▶ ' : '  ') + r.variant + '  ' + r.san +
+                '  ' + r.mark + '  ' + d + '  ' + r.label +
+                (r.votes > 1 ? '  ×' + r.votes : '') +
+                (r.reason ? '\n        ' + r.reason : ''));
+        });
+        el.textContent = out.join('\n');
+        el.style.display = 'block';
     }
 
     function kindForKnownMove(lines, uci) {
@@ -5299,11 +5363,13 @@
             clearReply();
             removeHighlights();
             clearQualityBadge();
+            hideCouncilPanel();
             suggestBadge = null;
             hideFutureRibbon();
             clearFuturePlayback();
         } else {
             statusBox.style.opacity = '1';
+            renderCouncilPanel();
             statusBox.style.transform = 'translateY(0)';
             gearBtn.style.display = '';
             renderInsight();
@@ -6049,6 +6115,7 @@
             { temperature: baseCtx.temperature || 0, aggression: baseCtx.aggression || 0, sacBudget: baseCtx.sacBudget || 0 },
             { temperature: Math.max(0, (baseCtx.temperature || 0) - 0.15), aggression: Math.max(0, (baseCtx.aggression || 0) - 0.1), sacBudget: Math.max(0, (baseCtx.sacBudget || 0) - 60) }
         ];
+        const VARIANT_NAMES = ['агресс.', 'баланс', 'осторож.'];
         const isLegal = function (uci) {
             if (!uci || uci.length < 4) return false;
             if (baseCtx.moves.some(m => m.move === uci)) return true;
@@ -6063,9 +6130,11 @@
             return m ? m.score : -Infinity;
         };
         const votes = new Map();
+        const detail = [];
         let brilliant = false;
         let total = 0;
-        for (const v of variants) {
+        for (let vi = 0; vi < variants.length; vi++) {
+            const v = variants[vi];
             const used = new Set();
             for (let round = 0; round < 3; round++) {
                 const available = baseCtx.moves.filter(m => !used.has(m.move));
@@ -6079,6 +6148,12 @@
                 votes.set(pick.move, (votes.get(pick.move) || 0) + 1);
                 total++;
                 if (pick.brilliant) brilliant = true;
+                detail.push({
+                    variant: VARIANT_NAMES[vi] || ('вар.' + (vi + 1)),
+                    move: pick.move,
+                    reason: pick.reason || '',
+                    selfSac: !!pick.brilliant
+                });
             }
         }
         if (!votes.size) return null;
@@ -6104,7 +6179,35 @@
             }
         });
         const src = baseCtx.moves.find(m => m.move === bestMove);
-        councilNote = `СОВЕТ ${bestCount}/${total}`;
+        // Полный разбор по шкале движка: каждый вариант и его оценка от Blunder до Brilliant
+        councilReport = detail.map(function (d) {
+            const cls = classifyUci(baseCtx.moves, d.move, baseCtx.fen);
+            const info = MOVE_CLASSES[cls.kind] || MOVE_CLASSES.good;
+            return {
+                variant: d.variant,
+                move: d.move,
+                san: sanOfUci(baseCtx.fen, d.move),
+                kind: cls.kind,
+                // хода нет в линиях движка → оценит нечего. Честнее сказать
+                // «нет линии», чем рисовать good: иначе панель выдавала бы
+                // вердикт там, где его просто не существует
+                mark: cls.delta === null && cls.kind !== 'best' ? '·' : info.text,
+                label: cls.delta === null && cls.kind !== 'best' ? 'нет линии движка' : info.label,
+                color: info.color,
+                delta: cls.delta,
+                votes: votes.get(d.move) || 0,
+                reason: d.reason,
+                selfSac: d.selfSac
+            };
+        });
+        councilBest = bestMove;
+        const uniq = [];
+        councilReport.forEach(function (r) {
+            if (!uniq.some(function (x) { return x.move === r.move; })) uniq.push(r);
+        });
+        const summary = uniq.slice(0, 4).map(function (r) { return r.san + r.mark; }).join(' ');
+        councilNote = `СОВЕТ ${bestCount}/${total}` + (summary ? ` · ${summary}` : '');
+        renderCouncilPanel();
         return { move: bestMove, pv: src ? (src.pv || src.move) : bestMove, brilliant, votes: bestCount, count: total };
     }
 
@@ -6112,6 +6215,9 @@
         tacticNote = '';
         checkerNote = '';
         councilNote = '';
+        councilReport = [];
+        councilBest = '';
+        hideCouncilPanel();
         if (!multipvMoves.length) {
             if (!isPanelHidden) setStatus('⚠️', 'No move found', [], '#ff5555');
             return;
