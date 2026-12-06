@@ -2,7 +2,7 @@
 // @name         The Swaggiest Chess Helper V.69.0 — Presets & Brilliancy Edition
 // @name:ru      Самый сваговый шахматный помощник V.69.0 — Пресеты и Бриллианты
 // @namespace    http://tampermonkey.net/
-// @version      69.0
+// @version      69.1
 // @updateURL    https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/main/sixseven.js
 // @downloadURL  https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/main/sixseven.js
 // @description  Stockfish WASM Assist: F2 color, F3 flip, Hunter style and multi-engine rumble voting.
@@ -24,6 +24,7 @@
 // @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/human.js
 // @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/hunter.js
 // @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/brilliant.js
+// @require      https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/refs/heads/main/styles/ok/brilliant1.js
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -52,7 +53,7 @@
     const CHESS_JS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js';
     const STYLE_BASE = 'https://raw.githubusercontent.com/FLg1x/wowthatssoawesome/main/styles/ok/';
     const STYLE_FILES = ['_common', 'balanced', 'defensive', 'aggressive', 'gambit', 'positional',
-        'sharp', 'solid', 'human', 'hunter', 'brilliant'];
+        'sharp', 'solid', 'human', 'hunter', 'brilliant', 'brilliant1'];
     let stylesBooted = false;
     function bootFreshStyles(done) {
         if (stylesBooted) { done(); return; }
@@ -332,7 +333,7 @@
 
     // ── ДОБАВЛЕНО v44.1: стиль движка и дебют ─────────────────────
     let engineStyle = localStorage.getItem('chess_assist_style');
-    if (!['balanced', 'defensive', 'aggressive', 'gambit', 'positional', 'sharp', 'solid', 'human', 'hunter', 'brilliant'].includes(engineStyle)) engineStyle = 'balanced';
+    if (!['balanced', 'defensive', 'aggressive', 'gambit', 'positional', 'sharp', 'solid', 'human', 'hunter', 'brilliant', 'brilliant1'].includes(engineStyle)) engineStyle = 'balanced';
 
     // режим стиля: старый Contempt или новый алгоритм из styles/*.js
     let styleMode = localStorage.getItem('chess_assist_style_mode');
@@ -1802,7 +1803,8 @@
         solid: ['positional', 'classic', 'trap', 'aggressive', 'mate'],
         human: ['classic', 'positional', 'aggressive', 'trap', 'mate'],
         hunter: ['trap', 'mate', 'aggressive', 'classic', 'positional'],
-        brilliant: ['mate', 'trap', 'aggressive', 'classic', 'positional']
+        brilliant: ['mate', 'trap', 'aggressive', 'classic', 'positional'],
+        brilliant1: ['mate', 'trap', 'aggressive', 'classic', 'positional']
     };
 
     // на старте: подсветить оба первых хода и подписать по одному дебюту под стиль
@@ -2904,7 +2906,8 @@
                 <div class="tab" data-v="solid">🪨 Крепкий</div>
                 <div class="tab" data-v="human">🙂 Человечный</div>
                 <div class="tab" data-v="hunter">🎯 Охотник</div>
-                <div class="tab" data-v="brilliant">💎 Бриллиант</div>
+                <div class="tab" data-v="brilliant">💎 Бриллиант · Latest</div>
+                <div class="tab" data-v="brilliant1">🩸 Берсерк</div>
             </div>
         </div>
         <div class="menu-row">
@@ -3124,7 +3127,7 @@
     `;
     shadow.appendChild(presetModal);
 
-    const STYLE_NAMES = { balanced: 'Сбалансированный', defensive: 'Оборонительный', aggressive: 'Агрессивный', gambit: 'Гамбитный', positional: 'Позиционный', sharp: 'Острый', solid: 'Крепкий', human: 'Человечный', hunter: 'Охотник', brilliant: 'Бриллиантовый' };
+    const STYLE_NAMES = { balanced: 'Сбалансированный', defensive: 'Оборонительный', aggressive: 'Агрессивный', gambit: 'Гамбитный', positional: 'Позиционный', sharp: 'Острый', solid: 'Крепкий', human: 'Человечный', hunter: 'Охотник', brilliant: 'Бриллиантовый (Latest)', brilliant1: 'Берсерк' };
     const styleTabs = menuPanel.querySelector('#ca-style-tabs');
     const styleModeTabs = menuPanel.querySelector('#ca-style-mode-tabs');
     const tempoTabs = menuPanel.querySelector('#ca-tempo-tabs');
@@ -4781,15 +4784,25 @@
         coordLayer.innerHTML = html;
     }
 
-    function checkRepeat(fen) {
-        if (!featRepeat || !fen) return;
+    // историю позиций пишем всегда, независимо от тумблера «повтор» и от того,
+    // видна ли панель: repeatCounts кормит антиповтор в стилях, и если сбор
+    // включается только вместе с уведомлением, стили получают пустую карту
+    // и начинают тасовать одни и те же ходы
+    function recordPosition(fen) {
+        if (!fen) return null;
         const key = fenKeyOf(fen);
-        if (key === lastFenKeySeen) return;
+        if (key === lastFenKeySeen) return null;
         lastFenKeySeen = key;
         const n = (positionSeen.get(key) || 0) + 1;
         positionSeen.set(key, n);
-        if (n >= 3 && key !== lastRepeatKey) {
-            lastRepeatKey = key;
+        return { key: key, n: n };
+    }
+
+    function checkRepeat(fen) {
+        const rec = recordPosition(fen);
+        if (!rec || !featRepeat) return;
+        if (rec.n >= 3 && rec.key !== lastRepeatKey) {
+            lastRepeatKey = rec.key;
             showAlert('ПОВТОРЕНИЕ ПОЗИЦИИ', 'ничья по троекратному повтору', '#fbbf24', 'rgba(251,191,36,0.5)');
         }
     }
@@ -5201,10 +5214,11 @@
         if (autoMovePending && fen && fen !== autoMoveBaseFen) cancelAutoMove();
         // авто-движок работает и при скрытом хелпере
         maybeAutoJ();
+        // история позиций нужна даже со скрытой панелью
+        checkRepeat(fen);
         if (isPanelHidden) return;
         const sig = `${fen}|${forceFlipped}|${myColor}`;
         if (fen && fen !== lastClockFen) { lastClockFen = fen; lastFenChangeAt = Date.now(); }
-        checkRepeat(fen);
         if (featMoveClock || featMaterial || featPawnStruct) renderInsightExtra();
         if (featPawnRadar && sig !== pawnRadarFen) { pawnRadarFen = sig; renderPawnRadar(); }
         if (featThreatRadar && sig !== threatRadarFen) { threatRadarFen = sig; renderThreatRadar(); }
@@ -5307,7 +5321,7 @@
     // Contempt — реальная опция Stockfish: смещает оценку ничьих.
     // + : движок избегает ничьих, играет на победу, активнее идёт в осложнения
     // − : движок охотнее идёт на упрощения/ничью, играет надёжнее
-    const STYLE_CONTEMPT = { balanced: 0, aggressive: 40, defensive: -35, gambit: 70, positional: -20, sharp: 55, solid: -55, human: 10, hunter: 65, brilliant: 55 };
+    const STYLE_CONTEMPT = { balanced: 0, aggressive: 40, defensive: -35, gambit: 70, positional: -20, sharp: 55, solid: -55, human: 10, hunter: 65, brilliant: 55, brilliant1: 120 };
 
     function applyEngineStyle() {
         if (!engine) return false;
@@ -6138,7 +6152,7 @@
                         repeatCounts: Object.fromEntries([...positionSeen.entries()].filter(function (e) { return e[1] > 0; })),
                         bookMove: (typeof getBookMove === 'function' ? getBookMove(currentFen) : null)
                     };
-                    const pick = engineStyle === 'brilliant'
+                    const pick = (engineStyle === 'brilliant' || engineStyle === 'brilliant1')
                         ? brilliantCouncil(styleMod, styleCtx)
                         : styleMod.choose(styleCtx);
                     if (pick && pick.move) {
@@ -6366,7 +6380,7 @@
             }
         }
 
-        const styleTag = { defensive: ' [DEF]', aggressive: ' [AGG]', gambit: ' [GMB]', positional: ' [POS]', sharp: ' [SHP]', solid: ' [SLD]', human: ' [HUM]', hunter: ' [HNT]', brilliant: ' [BRL]' }[engineStyle] || '';
+        const styleTag = { defensive: ' [DEF]', aggressive: ' [AGG]', gambit: ' [GMB]', positional: ' [POS]', sharp: ' [SHP]', solid: ' [SLD]', human: ' [HUM]', hunter: ' [HNT]', brilliant: ' [BRL]', brilliant1: ' [BRZ]' }[engineStyle] || '';
         const ev = multipvMoves[0] || { score: 0, isMate: false, mateIn: 0 };
         const evalStr = !featEval ? '' : (ev.isMate
             ? `#${ev.mateIn < 0 ? '-' : ''}${Math.max(1, Math.ceil(Math.abs(ev.mateIn) / 2))}`
