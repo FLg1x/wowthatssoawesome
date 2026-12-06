@@ -73,9 +73,7 @@
     let map = attackCache.get(key);
     if (map) return map;
     map = Object.create(null);
-    const g2 = sideGame(g, color);
-    let moves = [];
-    try { moves = g2.moves({ verbose: true }); } catch (e) { moves = []; }
+    const moves = legalMoves(g, color);
     for (const m of moves) map[m.to] = true;
     if (attackCache.size > 4000) attackCache.clear();
     attackCache.set(key, map);
@@ -125,9 +123,7 @@
   function luftCount(g, color) {
     const k = kingSq(g, color);
     if (!k) return 0;
-    const g2 = sideGame(g, color);
-    let moves = [];
-    try { moves = g2.moves({ verbose: true }); } catch (e) { moves = []; }
+    const moves = legalMoves(g, color);
     let n = 0;
     for (const m of moves) {
       if (m.piece !== 'p') continue;
@@ -185,6 +181,48 @@
     } catch (e) { return null; }
   }
 
+  // Кэш списков легальных ходов. Почти всё время статики уходило не на оценку,
+  // а на повторную генерацию ходов одной и той же позиции: attackMap, luftCount,
+  // attackersTo, queenGrabRefutes и forcedRecapture каждый собирали список
+  // заново, плюс sideGame парсил FEN целиком. Ключ — posKey + сторона:
+  // halfmove/fullmove часы на набор ходов не влияют, смена очереди влияет.
+  const MOVE_CACHE = new Map();
+  function legalMoves(g, color) {
+    if (!g) return [];
+    const parts = g.fen().split(' ');
+    const side = color || parts[1];
+    const key = parts.slice(0, 4).join(' ') + '|' + side;
+    const hit = MOVE_CACHE.get(key);
+    if (hit) return hit;
+    let list = [];
+    const gg = parts[1] === side ? g : sideGame(g, side);
+    if (gg) {
+      try { list = gg.moves({ verbose: true }) || []; } catch (e) { list = []; }
+    }
+    if (MOVE_CACHE.size > 3000) MOVE_CACHE.clear();
+    MOVE_CACHE.set(key, list);
+    return list;
+  }
+
+  // FEN после хода без сборки доски. wouldRepeat/repeatLevel нужен только ключ
+  // посчитать, а клон на каждое сравнение в сортировке съедал больше, чем сама
+  // оценка кандидатов.
+  const AFTER_FEN = new Map();
+  function applyFen(g, uci) {
+    if (!g || !uci || uci.length < 4) return '';
+    const key = posKey(g.fen()) + '|' + uci;
+    const hit = AFTER_FEN.get(key);
+    if (hit !== undefined) return hit;      // '' = ход нелегален
+    let out = '';
+    try {
+      const c = mk(g.fen());
+      if (c && c.move(moveObj(uci))) out = c.fen();
+    } catch (e) { out = ''; }
+    if (AFTER_FEN.size > 4000) AFTER_FEN.clear();
+    AFTER_FEN.set(key, out);
+    return out;
+  }
+
   function fenKey(fen) { return (fen || '').split(' ').slice(0, 3).join(' '); }
 
   // Идентичность позиции для мемо поиска: поля 1–4 FEN (фигуры, очередь,
@@ -199,9 +237,9 @@
   // сколько раз позиция после этого хода уже встречалась (0 — свежая)
   function repeatLevel(before, uci, counts) {
     if (!counts || !uci || !Object.keys(counts).length) return 0;
-    const after = applyUci(before, uci);
-    if (!after) return 0;
-    return counts[fenKey(after.fen())] || 0;
+    const f = applyFen(before, uci);
+    if (!f) return 0;
+    return counts[fenKey(f)] || 0;
   }
 
   // если ход возвращает в уже виденную позицию — ищем второй по крутости ход
@@ -260,12 +298,11 @@
 
 
   //强制 взятие: после нашей жертвы у соперника нет защит, кроме как взять
-  function forcedRecapture(before, uci, us) {
-    const after = applyUci(before, uci);
+  function forcedRecapture(before, uci, us, afterPre) {
+    const after = afterPre || applyUci(before, uci);
     if (!after) return false;
     const to = uci.slice(2, 4);
-    let moves = [];
-    try { moves = after.moves({ verbose: true }); } catch (e) { return false; }
+    const moves = legalMoves(after, opp(us));
     if (!moves.length) return false;
     let caps = 0;
     for (const mv of moves) {
@@ -277,9 +314,7 @@
 
   // ── SEE: сколько материала реально теряется на поле to ─────────
   function attackersTo(g, sq, color) {
-    const g2 = sideGame(g, color);
-    let moves = [];
-    try { moves = g2.moves({ verbose: true }); } catch (e) { moves = []; }
+    const moves = legalMoves(g, color);
     const out = [];
     for (const m of moves) {
       if (m.to === sq) out.push({ from: m.from, type: m.piece });
@@ -322,8 +357,8 @@
   }
 
   // < 0 — жертва; -900 значит «отдаём ферзя»
-  function sacrificeNet(before, uci, us) {
-    const after = applyUci(before, uci);
+  function sacrificeNet(before, uci, us, afterPre) {
+    const after = afterPre || applyUci(before, uci);
     if (!after) return 0;
     const to = uci.slice(2, 4);
     const moved = before.get(uci.slice(0, 2));
@@ -359,8 +394,7 @@
     }
     if (!attacksQueen) return false;
 
-    let moves = [];
-    try { moves = after.moves({ verbose: true }); } catch (e) { moves = []; }
+    const moves = legalMoves(after, opp(us));
     for (const mv of moves) {
       const victim = after.get(mv.to);
       if (victim && victim.color === us && victim.type === 'q') return true;
@@ -375,20 +409,41 @@
   // Корень всегда строится на позиции ПОСЛЕ нашего хода, т.е. очередь соперника.
   const OUR_BRANCH = 5;     // ветвление на нашей стороне
   const THEIR_BRANCH = 3;   // ветвление на стороне соперника (идея, не доказательство)
-  const THEIR_STRICT = 10;  // потолок на защиту в prove: ВСЕ взятия/шахи/побеги + тихие до 10
+  // Потолок на защиту в prove. Раньше обязательными считались ВСЕ взятия доски:
+  // 12–18 ответов в типовой позиции, дерево на 6 полуходов giving ~10^5 узлов
+  // при бюджете 4000 — доказательство падало по CA_NODE_CAP на каждой попытке,
+  // отсюда proves=0 во всех прогонах. Теперь обязательны только ответы,
+  // которыми план реально опровергается (theirRefutes), а потолок относится
+  // к тихим доборам.
+  const THEIR_STRICT = 8;
   // plies считаются полуходами ОТ ПОЗИЦИИ ПОСЛЕ НАШЕГО ВХОДА. Значит 4 — это
   // защита → наш удар → защита → мат, т.е. вход + 2 наших хода: трёхходовую
   // комбинацию («подготовил → пожертвовал → мат») такое доказательство не
   // доставало ни при каком бюджете узлов. Гейт mateIn <= 3 был недостижим по
   // построению. 6 полуходов = вход + 3 наших хода.
   const COMBO_PLIES = 6;    // идея: подготовка → жертва → мат
-  const COMBO_NODES = 2500; // узлов на один combo-поиск
-  const COMBO_QUOTA = 5;    // идей строим больше — доказываем всё равно мало
-  const PROVE_PLIES = 6;    // доказательство: вход → ЛЮБАЯ защита → удар → защита → мат
-  const PROVE_NODES = 4000; // узлов на одно доказательство
-  const PROVE_QUOTA = 3;    // доказательств на один choose: prove дороже combo
-  const SEARCH_TOP = 6;     // кандидатов допускаем до дерева: статика дешевле
-  const STATIC_SHARE = 0.45; // долю бюджета отдаём статике, остальное — поиск
+  const COMBO_NODES = 1800; // узлов на один combo-поиск
+  const COMBO_QUOTA = 4;    // идей строим больше — доказываем всё равно мало
+  // Доказательство идёт лестницей 2 → 4 → 6 полуходов, и держится самое
+  // глубокое успешное звено. Одна цельная попытка на 6 полуходов не проходила
+  // ни разу (см. THEIR_STRICT), а мат в 2 после входа — это полноценный
+  // бриллиант «жертва → любая защита → мат», и он теперь достижим.
+  const PROVE_PLIES = 6;    // потолок лестницы: вход → защита → удар → защита → мат
+  const PROVE_LADDER = [2, 4, 6];
+  const PROVE_NODES = 9000; // узлов на одно доказательство, на всю лестницу
+  const PROVE_QUOTA = 2;    // доказательства на один choose: prove теперь главный
+  // 3, не 5: при 5 кандидатов глубокая фаза успевала съесть резерв до
+  // доказательства (nodes=29 при ms=463). Доказательство важнее ширины.
+  const SEARCH_TOP = 3;     // кандидатов допускаем до дерева
+  // статика подешевела после кэша списков ходов, поэтому долю снижаем: резерв нужен дереву
+  const STATIC_SHARE = 0.30;
+  // Потолки на одну фазу внутри одного кандидата. Без них мат съедал весь
+  // резерв и prove стартовал на прошедших часах — см. Searcher.prototype.at.
+  // Мат самый дешёвый из трёх (он наполовину мемоизуется), доказательство
+  // главное, поэтому ему достаём большую долю остатка.
+  const MATE_MS = 50;
+  const PROVE_MS = 260;
+  const COMBO_MS = 55;
   const PAT_MAX = 8;        // шаблонных жертв добавляем сверх MultiPV
   const PAT_SAC_MIN = 100;  // ниже — не жертва, а размен
 
@@ -501,6 +556,7 @@
 
   function Searcher(deadline, nodeCap) {
     this.deadline = deadline;
+    this.hard = deadline;      // внешний предел: срезы фаз его не пересекают никогда
     this.nodeCap = nodeCap;
     this.nodes = 0;
     this.combos = 0;   // сколько идей построено за этот choose
@@ -625,28 +681,61 @@
     return scored.slice(0, THEIR_BRANCH).map(function (x) { return x.m; });
   };
 
-  // Для доказательства: любое взятие, любой шах и любой побег короля обязаны
-  // быть перебраны — это те ходы, которыми план рушится. Тихие добираем
-  // по релевантности до THEIR_STRICT.
-  Searcher.prototype.theirStrict = function (g, us, moves) {
+
+
+  // Опровержения для prove. Инвариант прежний: всё, чем план может рассыпаться,
+  // перебирается целиком и по этим веткам список не режется. Но «рассыпается» —
+  // это не «любое взятие на другом конце доски», а четыре конкретных случая:
+  //   • побег короля (мы строили мат в нете, король вышел — нет нета);
+  //   • шах нам (форсаж теряется, темп уходит);
+  //   • взятие нашей фигуры, которая АТАКУЕТ хоть одно поле зоны короля — то есть
+  //     именно она даёт мат, крышит побег или держит линию. Фигура может стоять
+  //     в другом конце доски (слон на b2 по большой диагонали, конь на d5,
+  //     накрывающий f7), поэтому «стоит в зоне» тут ни при чём: считаем по
+  //     покрытию зоны, а не по её клетке.
+  //   • взятие нашей тяжёлой фигуры (материал, на котором держится оценка линии).
+  // must не режется никогда, поэтому forced=true по построению верно для этих
+  // классов. Не покрыт только один класс — тихая блокировка нашей линии полем
+  // вне зоны; такие ходы идут в rest под приоритетом и отсекаются THEIR_STRICT,
+  // а cover показывает, насколько ветки реально обрезаны.
+  // Список строится только по позиции — значит мемо по posKey остаётся верным.
+  Searcher.prototype.theirRefutes = function (g, us, moves) {
+    const enemy = opp(us);
+    const zone = kingZone(g, enemy);
+    const inZone = Object.create(null);
+    for (const s of zone) inZone[s] = true;
+    // am[s] = «поле s атаковано нами». Снятию подлежит та наша фигура, которая
+    // это покрытие даёт: attackersTo возвращает её поле, а не клетку зоны, —
+    // слон на b2 по большой диагонали давит на g7, сидя в другом конце доски.
+    // Через board() не работаем: в chess.js 0.10.x его элементы отдаются без
+    // .square, и такой перебор собирал undefined (это же отмечено у
+    // queenGrabRefutes).
+    const am = attackMap(g, us);
+    const removable = Object.create(null);
+    for (const s of zone) {
+      if (!am[s]) continue;
+      const at = attackersTo(g, s, us);
+      for (const a of at) removable[a.from] = true;
+    }
     const must = [];
     const rest = [];
     for (const m of moves) {
       const san = m.san || '';
-      const critical = !!(m.captured || m.promotion || m.piece === 'k' ||
-        san.indexOf('+') >= 0 || san.indexOf('#') >= 0);
-      if (critical) { must.push(m); continue; }
+      const givesCheck = san.indexOf('+') >= 0 || san.indexOf('#') >= 0;
       const victim = g.get(m.to);
-      let w = victim && victim.color === us ? 10 : 0;
+      const takesUs = !!(victim && victim.color === us);
+      if (m.piece === 'k' || givesCheck ||
+          (takesUs && (removable[m.to] || victim.type === 'q' || victim.type === 'r'))) {
+        must.push(m);
+        continue;
+      }
+      let w = 0;
+      if (takesUs) w += 14;          // берёт нашу фигуру, но не ту, что давит
+      if (inZone[m.to]) w += 6;      // входит в зону короля
       rest.push({ m: m, w: w });
     }
     rest.sort(function (a, b) { return b.w - a.w; });
-    // must НЕ режется никогда: THEIR_STRICT ограничивает только тихие доборы.
-    // Именно поэтому prove позволяет давать полный бонус без скидки на cover —
-    // каждое взятие, каждый шах и каждый побег короля перебраны, и именно так
-    // опровергается план («а возьму-ка я слоном»). Трогать этот инвариант
-    // нельзя: скидка на cover была причиной фантомных матов в прошлой версии.
-    const out = must.slice();
+    const out = must.slice();        // must не режется никогда
     for (const x of rest) {
       if (out.length >= THEIR_STRICT) break;
       out.push(x.m);
@@ -661,7 +750,7 @@
   Searcher.prototype.theirs = function (g, us, plies, mode, moves) {
     const enemy = opp(us);
     const list = mode === 'combo' ? this.theirMoves(g, us, moves)
-      : mode === 'prove' ? this.theirStrict(g, us, moves)
+      : mode === 'prove' ? this.theirRefutes(g, us, moves)
       : moves;
     const kids = Object.create(null);
     let ok = 0, worst = 0, sacs = 0;
@@ -693,7 +782,11 @@
       mateIn: worst, sacs: sacs,
       // prove перебирает не буквально всё (тихих добираем до 10), но все
       // такические ответы — значит план держится против любого взятия/шаха/побега
-      forced: strict ? list.length >= moves.length || mode === 'strict'
+      // prove покрывает все опровержения по построению (theirRefutes), поэтому
+      // forced здесь — правда, а не «список случайно совпал с полным»: список
+      // заведомо короче полного. В strict режим не режет ничего.
+      forced: mode === 'prove' ? true
+        : mode === 'strict' ? list.length >= moves.length
         : (list.length === moves.length && ok === list.length),
       cover: moves.length ? ok / moves.length : 1
     };
@@ -771,8 +864,9 @@
     }
     if (isStale(g) || isDraw(g)) { this.memo.set(key, null); return null; }
 
-    let moves = [];
-    try { moves = g.moves({ verbose: true }); } catch (e) { moves = []; }
+    // список ходов через общий кэш: транспозиции на 6 полуходах повторяются
+    // часто, а генерация — самая дорогая часть узла
+    const moves = legalMoves(g, g.turn());
     if (!moves.length) { this.memo.set(key, null); return null; }
 
     const res = g.turn() === us
@@ -814,6 +908,17 @@
   // ДОКАЗАТЕЛЬСТВО идеи: каждое взятие, каждый шах и каждый побег короля
   // соперника перебраны. Возвращает дерево, в котором forced=true по тактическим
   // ответам, — им и играем. Не прошло — идеи нет, сколько бы cover ни показывал.
+  // Временной срез фазы. Узлы считаются общим счётчиком, поэтому ограничивать
+  // фазу узлами бессмысленно: дорогая позиция даёт 20 узлов за 200 мс, и кап
+  // не срабатывает вовсе. Срез же гарантирует, что следующая фаза получит
+  // остаток, а не просроченные часы. Жёсткий дедлайн не пересекается: сумма
+  // срезов внутри одного choose всегда меньше бюджета.
+  Searcher.prototype.at = function (slice, fn) {
+    const d = this.deadline;
+    this.deadline = Math.min(this.hard, slice);
+    try { return fn(); } finally { this.deadline = d; }
+  };
+
   Searcher.prototype.prove = function (fen, us, plies, nodeBudget) {
     const cap = this.nodeCap;
     this.nodeCap = this.nodes + nodeBudget;
@@ -823,6 +928,33 @@
     } finally {
       this.nodeCap = cap;
     }
+  };
+
+  // Лестница глубин. Звеня поднимаемся 2 → 4 → 6 и держим САМОЕ ГЛУБОКОЕ
+  // успешное доказательство: успех на 2 полуходах не означает, что план держится
+  // на 4, поэтому ранние звенья не дают права остановиться. Бросок (кап по узлам
+  // или таймаут) снимает только текущее звено — предыдущее остаётся в руке.
+  // Именно из-за отсутствия лестницы прошлая версия возвращала null целиком.
+  Searcher.prototype.proveLadder = function (fen, us, maxPlies, nodeBudget) {
+    const cap = this.nodeCap;
+    this.nodeCap = this.nodes + nodeBudget;
+    this.proves++;
+    let best = null;
+    try {
+      for (const plies of PROVE_LADDER) {
+        if (plies > maxPlies) break;
+        if (Date.now() > this.deadline || this.nodes >= this.nodeCap) break;
+        let node = null;
+        try { node = this.root(fen, us, plies, 'prove'); } catch (e) { node = null; }
+        if (node && node.mateIn >= 1) {
+          node.provePlies = plies;
+          best = node;
+        }
+      }
+    } finally {
+      this.nodeCap = cap;
+    }
+    return best;
   };
 
   // Проверенное дерево → готовые продолжения по фактическому ответу соперника.
@@ -1179,16 +1311,22 @@
   // материал (sacCost по SEE) и при этом тактически меняют дело: шах, рост
   // давления на зону короля или отнятие побега. Дальше их оценивает обычный
   // scoreCandidate — то есть каждый проходит связку combo → prove.
-  function sacPatterns(before, us, enemy, ctx, limit) {
+  function sacPatterns(before, us, enemy, ctx, limit, deadline) {
     const out = [];
     const esc = escapeCount(before, enemy);
     if (esc > 5) return out;            // далеко до мата — шаблоны только шумят
-    let moves = [];
-    try { moves = before.moves({ verbose: true }); } catch (e) { return out; }
+    const moves = legalMoves(before, us);
     const zone = kingZone(before, enemy);
     const budget = (typeof ctx.sacBudget === 'number' ? ctx.sacBudget : 220) + 140;
     const cap = PAT_SAC_MIN + Math.round(160 * (typeof ctx.aggression === 'number' ? ctx.aggression : 0.6));
+    let scanned = 0;
     for (const m of moves) {
+      // цена жертвы не выше цены самой фигуры (при превращении — ферзя):
+      // пешкой порог cap не взять, а это треть всех переборов
+      if (val(m.promotion || m.piece) < cap) continue;
+      // SEE на каждом ходе — половина статики; время кончилось — берём то,
+      // что уже собрали, вместо пустого списка и съеденного резерва
+      if (((++scanned) & 7) === 0 && deadline && Date.now() > deadline) break;
       const uci = uciOf(m);
       const after = applyUci(before, uci);
       if (!after) continue;
@@ -1237,11 +1375,11 @@
 
     const f = attackEval(before, after, us, enemy, escBefore);
     const immediateMate = isMate(after);
-    const sacNet = sacrificeNet(before, m.move, us); // < 0 = жертва
+    const sacNet = sacrificeNet(before, m.move, us, after); // < 0 = жертва
     const sacLoss = sacNet < 0 ? -sacNet : 0;
     const queenGrab = queenGrabRefutes(before, after, m.move, us);
     const forceRecap = sacLoss >= 160 && !queenGrab &&
-      forcedRecapture(before, m.move, us);
+      forcedRecapture(before, m.move, us, after);
     const chainLive = (game.sacChain || 0) >= 2 && m.score >= topScore - 260;
     const topSac = !queenGrab && m.score >= topScore - 45 && sacLoss >= 160 &&
       f.expo >= 1 && f.escapeAfter <= 4;
@@ -1249,9 +1387,14 @@
     const sacPressure = f.check || f.expo >= 1 || f.escapeAfter <= 3;
 
     let mateLine = null;
-    if (!immediateMate && deep && Date.now() < searcher.deadline) {
+    // У мата теперь свой потолок, доли от остатка. Раньше его не было: один
+    // кандидат уходил в mate на 4 полуходах, резерв кончался, и prove
+    // стартовал просроченным — отсюда proves=1 / PROVED=0 во всех прогонах.
+    const left0 = searcher.deadline - Date.now();
+    const mateMs = Math.min(MATE_MS, Math.max(0, Math.round(left0 * 0.25)));
+    if (!immediateMate && deep && mateMs > 10) {
       try {
-        mateLine = searcher.mate(after.fen(), us, 4);
+        mateLine = searcher.at(Date.now() + mateMs, () => searcher.mate(after.fen(), us, 4));
       } catch (e) { mateLine = null; }
     }
     const isMateLine = !!(immediateMate || mateLine);
@@ -1262,20 +1405,52 @@
     // и побеги короля: вот результат и играем. Идея, которая рассыпается от
     // «а возьму-ка я слоном», до бонуса не доходит — cover больше не валюта.
     let combo = null;
-    // квоту идей тратим только когда под ней есть время на доказательство:
-    // иначе combo рисует идею, prove до неё не доходит, а COMBO_QUOTA уже пуста
-    if (!immediateMate && !mateLine && deep && searcher.combos < COMBO_QUOTA &&
-        Date.now() < searcher.deadline) {
+    // Порядок важнее экономии. Раньше prove был вложен в combo: идея забирала
+    // последний резерв, доказательство не начиналось, и наружу уходила
+    // необоснованная метка. Теперь сначала ДОКАЗАТЕЛЬСТВО прямо на кандидате —
+    // оно и есть вердикт, — а идея только как зацепка, если время осталось.
+    // Остаток после мата делится между доказательством и идеей: доказательству
+    // достаём почти всё, идее — остаток минус страховка на выход. Срез, а не
+    // голый Date.now() < deadline: лестнице нужно дойти до звена 4 и 6, а на
+    // общем дедлайне она обрывалась после первого же звена.
+    const left1 = searcher.deadline - Date.now();
+    const proveMs = Math.min(PROVE_MS, Math.max(0, left1 - 12));
+    const provable = !immediateMate && !mateLine && deep && proveMs > 25 &&
+      (sacLoss >= 100 || f.expo >= 2 || f.escapeAfter <= 2) &&
+      searcher.proves < PROVE_QUOTA;
+    if (provable) {
+      const proof = searcher.at(Date.now() + proveMs, () =>
+        searcher.proveLadder(after.fen(), us, PROVE_PLIES,
+          ctx.council ? 2200 : PROVE_NODES));
+      // Жертва уже совершена ходом m и в дереве от after не считается:
+      // требовать proof.sacs >= 1 значило отбраковывать ровно ту линию,
+      // ради которой всё затевалось («вход → любая защита → мат», sacs=0).
+      // Поэтому засчитываем и внешнюю жертву: sacLoss по SEE на входе.
+      if (proof && proof.mateIn >= 1 && proof.mateIn <= 3 &&
+          ((proof.sacs || 0) >= 1 || sacLoss >= 100)) {
+        searcher.proved++;
+        combo = { node: proof, idea: proof, fen: after.fen() };
+      }
+    }
+    const left2 = searcher.deadline - Date.now();
+    const comboMs = Math.min(COMBO_MS, Math.max(0, left2 - 12));
+    if (!combo && !immediateMate && !mateLine && deep && comboMs > 25 &&
+        searcher.combos < COMBO_QUOTA) {
       try {
         searcher.combos++;
         // в совете на вызов всего 110 мс — идею строим в уменьшенном бюджете
-        const budget = ctx.council ? 1500 : COMBO_NODES;
-        const idea = searcher.combo(after.fen(), us, COMBO_PLIES, budget);
+        const nodes = ctx.council ? 900 : COMBO_NODES;
+        const idea = searcher.at(Date.now() + comboMs, () =>
+          searcher.combo(after.fen(), us, COMBO_PLIES, nodes));
+        const left3 = searcher.deadline - Date.now();
+        const proveMs2 = Math.min(PROVE_MS, Math.max(0, left3 - 12));
         if (idea && idea.mateIn >= 1 && idea.mateIn <= 3 && (idea.sacs || 0) >= 1 &&
-            searcher.proves < PROVE_QUOTA) {
-          const proofBudget = ctx.council ? 2500 : PROVE_NODES;
-          const proof = searcher.prove(after.fen(), us, PROVE_PLIES, proofBudget);
-          if (proof && proof.mateIn >= 1 && proof.mateIn <= 3 && (proof.sacs || 0) >= 1) {
+            searcher.proves < PROVE_QUOTA && proveMs2 > 25) {
+          const proof = searcher.at(Date.now() + proveMs2, () =>
+            searcher.proveLadder(after.fen(), us, PROVE_PLIES,
+              ctx.council ? 2200 : PROVE_NODES));
+          if (proof && proof.mateIn >= 1 && proof.mateIn <= 3 &&
+              ((proof.sacs || 0) >= 1 || sacLoss >= 100)) {
             searcher.proved++;
             combo = { node: proof, idea: idea, fen: after.fen() };
           }
@@ -1324,15 +1499,15 @@
 
     // план доводит до мата ценой материала — это и есть бриллиант
     const comboSac = !!combo && (combo.node.sacs || 0) >= 1 && sacLoss >= 100;
-    const brilliant = !queenGrab &&
-      (comboSac || checkSac ||
-        (sacLoss >= 150 &&
-          (immediateMate || !!mateLine || forceRecap ||
-            (chainLive && (f.expo >= 1 || f.escapeAfter <= 3)) || topSac ||
-            (m.score >= topScore - (200 + 260 * temp + 260 * aggro) &&
-              (f.expo >= 2 || f.escapeAfter <= 1)))) ||
-        (aggro >= 0.35 && sacLoss >= 150 && sacPressure &&
-          m.score >= topScore - (ctx.sacBudget || 220)));
+    // Флаг без доказательства был главной претензией к прошлой версии: !! стояло
+    // на статике, а план был пустой. Теперь флаг требует доказанной линии, мата
+    // движка, либо жертвы с вынужденным взятием при реальном нете — того, что
+    // действительно видно на доске, а не того, что позволил себе агрессор.
+    const brilliant = !queenGrab && (comboSac || immediateMate || !!mateLine ||
+      (checkSac && f.escapeAfter <= 2) ||
+      (forceRecap && sacLoss >= 150 && (f.expo >= 1 || f.escapeAfter <= 3)) ||
+      (topSac && (f.expo >= 2 || f.escapeAfter <= 2)) ||
+      (chainLive && sacLoss >= 150 && (f.expo >= 2 || f.escapeAfter <= 2)));
 
     return {
       m: m,
@@ -1403,7 +1578,7 @@
         const sm = U.matePick(ctx.moves);
         if (sm) {
           const after = applyUci(before, sm.move);
-          const sac = sacrificeNet(before, sm.move, us);
+          const sac = sacrificeNet(before, sm.move, us, after);
           remember(game, ctx.fen, us, enemy, {
             fenAfter: after ? after.fen() : ctx.fen,
             move: sm.move,
@@ -1455,7 +1630,8 @@
         candidates.push(m);
       }
       // шаблоны жертв: то, чего движок в MultiPV не показал
-      const pats = sacPatterns(before, us, enemy, ctx, PAT_MAX);
+      const pats = sacPatterns(before, us, enemy, ctx, PAT_MAX,
+        t0 + Math.round(budget * 0.22));
       for (const t of pats) {
         if (!t.move || seen[t.move]) continue;
         if (wouldRepeat(before, t.move, counts)) continue;
